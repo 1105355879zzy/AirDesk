@@ -17,7 +17,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
 LOG_PATH = ROOT / 'backend' / '.cache' / 'airdesk_tray.log'
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_VALUE = 'AirDesk'
@@ -75,8 +75,11 @@ def set_autostart_enabled(enabled: bool, command: str | None = None, reg_key: st
 
     if enabled:
         if command is None:
-            pythonw = Path(sys.executable).with_name('pythonw.exe')
-            command = f'"{pythonw}" "{Path(__file__).resolve()}"'
+            if getattr(sys, 'frozen', False):
+                command = f'"{Path(sys.executable).resolve()}"'
+            else:
+                pythonw = Path(sys.executable).with_name('pythonw.exe')
+                command = f'"{pythonw}" "{Path(__file__).resolve()}"'
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, reg_key) as key:
             winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, command)
     else:
@@ -88,13 +91,14 @@ def set_autostart_enabled(enabled: bool, command: str | None = None, reg_key: st
 
 
 @contextmanager
-def _single_instance():
+def _single_instance(port: int = 18720):
     kernel = ctypes.windll.kernel32
     kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.GetLastError.restype = wintypes.DWORD
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    handle = kernel.CreateMutexW(None, False, r'Local\AirDeskTraySingleton')
+    mutex_name = r'Local\AirDeskTraySingleton' if port == 18720 else rf'Local\AirDeskTraySingleton_{port}'
+    handle = kernel.CreateMutexW(None, False, mutex_name)
     error = kernel.GetLastError()
     if not handle:
         raise ctypes.WinError(error)
@@ -356,13 +360,25 @@ def main() -> int:
     parser.add_argument('--no-eco', action='store_true', help='Start with tablet eco mode disabled')
     parser.add_argument('--open-browser', action='store_true', help='Open AirDesk in the PC browser')
     parser.add_argument('--skip-adb', action='store_true', help='Skip the automatic ADB installation check')
+    parser.add_argument('--restore-tablet', action='store_true', help='Restore connected tablet eco settings and exit')
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('--port must be between 1 and 65535')
     if os.name != 'nt':
         parser.error('the AirDesk tray requires Windows')
 
-    with _single_instance() as acquired:
+    if args.restore_tablet:
+        from backend.tablet_power import restore_connected_sync
+
+        restored = restore_connected_sync()
+        msg = f'已恢复平板设置: {", ".join(restored)}' if restored else '未检测到待恢复的平板备份（或平板未连接 USB 调试）。'
+        try:
+            ctypes.windll.user32.MessageBoxW(0, msg, 'AirDesk 平板恢复', 0x40)
+        except Exception:
+            print(msg)
+        return 0
+
+    with _single_instance(args.port) as acquired:
         if not acquired:
             if args.open_browser:
                 webbrowser.open(f'http://127.0.0.1:{args.port}')

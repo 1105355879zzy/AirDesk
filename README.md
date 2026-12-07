@@ -69,20 +69,21 @@
 <a id="-quick-start"></a>
 ## 🚀 3 分钟快速上手
 
-### 环境前提
-- **电脑端**：Windows 10 / 11（目前仅支持 Windows 主机）
-- **源码运行**：**Python 3.11+**（安装时勾选 *Add Python to PATH*，有 `uv` 自动优先加速）+ **Node.js 20+**（自带 `npm`，有 `pnpm` 自动优先）
-- **平板端**：任意 **Android 8.0+ / HarmonyOS 平板**（需开启 USB 调试）或 **iPad**（局域网 Safari）
+### 方式 A：小白免环境绿色版（最推荐，不用装 Python 和 Node.js）
+1. 前往 **[Releases · v1.0.0](https://github.com/1105355879zzy/AirDesk/releases/tag/v1.0.0)** 下载 **`AirDesk-v1.0.0-win64-standalone.zip`** 并解压；
+2. 直接双击 **`AirDesk.exe`**（首次如遇 Windows 未签名蓝框提醒，点「更多信息 → 仍要运行」），程序会静默常驻在右下角系统托盘并自动配置 `adb`；
+3. 电脑浏览器打开 `http://127.0.0.1:18720` 可立即预览（平板连线见下方第 2–3 步）。
 
-### 第 1 步：下载并一键启动电脑端
+> 想要超轻量包（仅 ~850KB，需本机有 Python 3.11+、免 Node.js）？也可在同一 Release 页下载 **`AirDesk-v1.0.0-windows.zip`**，解压双击 `start_airdesk.bat`。
+
+### 方式 B：从源码运行（开发者）
+- **环境前提**：Windows 10 / 11 · **Python 3.11+**（有 `uv` 自动优先）· **Node.js 20+**（有 `pnpm` 自动优先）
+
 ```bash
 git clone https://github.com/1105355879zzy/AirDesk.git
 cd AirDesk
 ```
-直接双击根目录下的 **`start_airdesk.bat`**：
-- **首次运行**会自动创建 `backend\.venv`、安装 Python 依赖、构建前端并自动在后台配置 `adb`；
-- 之后启动即秒开，静默驻留在 **Windows 右下角系统托盘**（无黑框窗口）；
-- 暂时不插平板也可以先在电脑浏览器打开 `http://127.0.0.1:18720`，点击底部胶囊里的 **「演示」** 体验完整功能。
+直接双击根目录下的 **`start_airdesk.bat`**，首次会自动创建 `backend\.venv`、安装依赖、构建前端并拉起右下角系统托盘。
 
 ### 第 2 步：在平板上开启 USB 调试（仅首次）
 1. 打开平板 **设置 → 关于平板**，连续点击版本号 7 次开启「开发者模式」。
