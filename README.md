@@ -6,6 +6,8 @@
 
 流体双语歌词 · 400 粒子随风切歌 · AI 编程助手灵动岛 · 一键切耳机/音箱 · 极致纯 USB 省电
 
+**简体中文** · [English](README_EN.md)
+
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Host-Windows%2010%20%2F%2011-0078D6?logo=windows&logoColor=white)](#compatibility)
 [![Client](https://img.shields.io/badge/Client-Android%208.0%2B%20%7C%20HarmonyOS%20%7C%20iPad-3DDC84?logo=android&logoColor=white)](#compatibility)
