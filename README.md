@@ -222,10 +222,12 @@ cd frontend && pnpm typecheck && pnpm build
 
 ---
 
-## 📄 开源协议
+## 📄 开源协议与社区
 
 本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 协议开源。  
 你可以自由免费使用、学习与修改；如果你修改并二次分发本项目或其衍生版本，请遵循 GPL-3.0 协议同样保持开源并保留原作者署名。
+
+感谢 **[LINUX DO](https://linux.do)** 社区的开源氛围与交流分享，欢迎各位佬友试用、提 Issue 或 PR！
 
 ---
 
