@@ -127,6 +127,14 @@ class WeatherState(CamelModel):
     updated_at: int = 0
 
 
+class TabletEcoOptions(CamelModel):
+    wifi: bool = True
+    bluetooth: bool = True
+    refresh_60hz: bool = True
+    dnd: bool = True
+    background_sync: bool = True
+
+
 class ConnectionMeta(CamelModel):
     server_time_ms: int
     usb_connected: bool = False
@@ -135,6 +143,7 @@ class ConnectionMeta(CamelModel):
     demo_mode: bool = False
     tablet_eco_mode: bool = False
     tablet_eco_applied: bool = False
+    tablet_eco_options: TabletEcoOptions = Field(default_factory=TabletEcoOptions)
     tablet_eco_summary: list[str] = Field(default_factory=list)
     build_id: str = ""
 
@@ -165,12 +174,14 @@ class AirDeskCommand(CamelModel):
         "ai_acknowledge",
         "demo_mode",
         "tablet_eco_mode",
+        "tablet_eco_options",
     ]
     volume: Optional[int] = None
     source: Optional[str] = None
     device_id: str | None = None
     task_id: Optional[str] = None
     enabled: Optional[bool] = None
+    eco_options: Optional[TabletEcoOptions] = None
     preset: Optional[
         Literal["idle", "music", "ai_working", "ai_waiting", "ai_done"]
     ] = None

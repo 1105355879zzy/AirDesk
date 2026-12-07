@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import os
 import secrets
@@ -32,7 +33,9 @@ from backend.collectors.netease_probe import upcoming_track_metas
 from backend.collectors.system_collector import SystemCollector
 from backend.collectors.weather_collector import WeatherCollector
 from backend.demo_presets import DemoPresets
-from backend.schemas import AirDeskCommand, AirDeskSnapshot, AiEventInput, ConnectionMeta, MediaState, SystemMetrics, WeatherState
+from backend.schemas import (
+    AirDeskCommand, AirDeskSnapshot, AiEventInput, ConnectionMeta, MediaState, SystemMetrics, TabletEcoOptions, WeatherState,
+)
 from backend.tablet_power import TabletPowerManager
 from backend.usb_manager import UsbManager
 
@@ -192,6 +195,7 @@ class AirDesk:
         self.usb = UsbManager(port)
         self.tablet_power = TabletPowerManager(adb_runner=self.usb._adb)
         self.tablet_eco_mode = os.getenv('AIRDESK_TABLET_ECO', '1').strip().lower() not in {'0', 'false', 'off', 'no'}
+        self.tablet_eco_options: TabletEcoOptions = self._load_eco_options()
         self.tablet_eco_applied = False
         self.tablet_eco_summary: list[str] = []
         self._eco_applied_serial: str | None = None
@@ -209,6 +213,18 @@ class AirDesk:
         self._lyric_queues: OrderedDict[str, float] = OrderedDict()
         self._lyric_prefetch_jobs: dict[str, asyncio.Task[Result]] = {}
         self._prefetched_lyrics: OrderedDict[str, tuple[float, Result]] = OrderedDict()
+
+    def _load_eco_options(self) -> TabletEcoOptions:
+        try:
+            return TabletEcoOptions.model_validate(self.media._read_settings().get('tablet_eco_options', {}))
+        except ValidationError:
+            LOG.warning('Invalid saved tablet eco options; using defaults')
+            return TabletEcoOptions()
+
+    def _save_eco_options(self, options: TabletEcoOptions) -> None:
+        settings = self.media._read_settings()
+        settings['tablet_eco_options'] = options.model_dump()
+        self.media._atomic_write(self.media._settings_path, json.dumps(settings, ensure_ascii=False).encode('utf-8'))
 
     def snapshot(self) -> AirDeskSnapshot:
         now = int(time.time() * 1000)
@@ -228,6 +244,7 @@ class AirDesk:
                                                    tablet_eco_mode=self.tablet_eco_mode,
                                                    tablet_eco_applied=self.tablet_eco_applied,
                                                    tablet_eco_summary=self.tablet_eco_summary,
+                                                    tablet_eco_options=self.tablet_eco_options,
                                                     build_id=self.build_id))
 
     def publish(self) -> None:
@@ -372,14 +389,16 @@ class AirDesk:
         self.tablet_eco_applied = False
         self.tablet_eco_summary = []
 
-    async def _sync_tablet_eco(self, executable: Path, serial: str) -> None:
+    async def _sync_tablet_eco(self, executable: Path, serial: str, *, force: bool = False) -> None:
         # Callers hold _eco_lock so a toggle cannot race a USB poll.
-        if self.tablet_eco_mode and self._eco_applied_serial == serial:
+        if not force and self.tablet_eco_mode and self._eco_applied_serial == serial:
             return
         self._clear_tablet_eco()
         try:
             if self.tablet_eco_mode:
-                self.tablet_eco_applied, self.tablet_eco_summary = await self.tablet_power.apply_eco(executable, serial)
+                self.tablet_eco_applied, self.tablet_eco_summary = await self.tablet_power.apply_eco(
+                    executable, serial, self.tablet_eco_options,
+                )
                 if self.tablet_eco_applied:
                     self._eco_applied_serial = serial
             else:
@@ -425,6 +444,22 @@ class AirDesk:
                     await self._sync_tablet_eco(self.usb.last_executable, self.usb.last_serial)
                 self.publish()
             return True, 'enabled' if command.enabled else 'restored'
+        if action == 'tablet_eco_options':
+            if command.eco_options is None:
+                return False, 'eco_options_required'
+            async with self._eco_lock:
+                # Media source changes share the same settings file.
+                async with self._media_lock:
+                    try:
+                        self._save_eco_options(command.eco_options)
+                    except OSError:
+                        LOG.exception('Could not save tablet eco options')
+                        return False, 'failed'
+                    self.tablet_eco_options = command.eco_options
+                if self.tablet_eco_mode and self.usb.last_executable and self.usb.last_serial:
+                    await self._sync_tablet_eco(self.usb.last_executable, self.usb.last_serial, force=True)
+                self.publish()
+            return True, 'updated'
         if action == 'demo_mode':
             self.demo.configure(command.enabled, command.preset)
             applied = True
@@ -556,6 +591,8 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
     async def control(command: AirDeskCommand, request: Request):
         if command.type == 'tablet_eco_mode' and command.enabled is None:
             raise HTTPException(422, 'enabled is required for tablet_eco_mode')
+        if command.type == 'tablet_eco_options' and command.eco_options is None:
+            raise HTTPException(422, 'ecoOptions is required for tablet_eco_options')
         if command.type == 'media_volume' and command.volume is None:
             raise HTTPException(422, 'volume is required for media_volume')
         if command.type == 'ai_acknowledge' and not command.task_id:

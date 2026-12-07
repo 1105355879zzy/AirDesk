@@ -269,7 +269,7 @@ export default function App() {
           usbConnected={meta.usbConnected}
           ecoMode={ecoMode}
           ecoApplied={Boolean(meta.tabletEcoApplied)}
-          ecoSummary={meta.tabletEcoSummary ?? []}
+          ecoOptions={meta.tabletEcoOptions}
           demoMode={Boolean(meta.demoMode)}
           pomodoro={pomodoro}
           dockOpen={dockOpen}

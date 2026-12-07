@@ -35,11 +35,11 @@ READ_TOOLS = frozenset({'read_file', 'view_file', 'grep_search', 'find_by_name',
 EDIT_TOOLS = frozenset({'edit_file', 'write_file', 'replace_file_content', 'multi_replace_file_content', 'apply_patch', 'Edit', 'Write', 'MultiEdit'})
 
 
-COMMAND_TOOLS = frozenset({'run_command', 'Bash', 'exec_command', 'shell_command', 'shell'})
+COMMAND_TOOLS = frozenset({'run_command', 'Bash', 'exec_command', 'shell_command', 'shell', 'exec'})
 
 
 def _command_text(args: dict) -> str:
-    for key in ('CommandLine', 'command', 'cmd'):
+    for key in ('CommandLine', 'command', 'cmd', 'input', 'code'):
         raw = args.get(key)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
@@ -143,9 +143,15 @@ def _extract_activity(name: str, args: dict, touched_files: list[str] | None = N
             return 'verify', '打包', 'AirDesk.apk'
         if re.search(r'\badb\b', cmd):
             return 'review', '同步', 'MatePad Air'
-        if name in ('exec_command', 'shell_command', 'shell') and re.search(r'\b(?:rg|grep|git\s+(?:status|diff|log)|get-content|cat|sed)\b', cmd):
+        if name in ('exec_command', 'shell_command', 'shell', 'exec') and re.search(r'\b(?:rg|grep|git\s+(?:status|diff|log)|get-content|cat|sed|ls|dir|find)\b', cmd):
             return 'understand', '排查', '项目文件'
-        return 'verify', '执行', '本地命令'
+        return 'verify', '执行', '脚本命令' if name == 'exec' else '本地命令'
+    if name == 'js':
+        ns = _text(args.get('_namespace')).lower()
+        code = _command_text(args).lower()
+        if 'cua' in ns or 'browser' in code or 'cua.' in code:
+            return 'review', '浏览', '网页验证'
+        return 'verify', '执行', 'JS 脚本'
     if name == 'call_mcp_tool':
         tool_name = _text(args.get('ToolName')).strip("\"'")
         raw_args = args.get('Arguments')
@@ -366,20 +372,82 @@ def _step_event(raw_steps: list) -> dict | None:
     )
 
 
+def _codex_message_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and isinstance(part.get('text'), str):
+                parts.append(part['text'])
+        return ' '.join(p.strip() for p in parts if p.strip())
+    return ''
+
+
+def _codex_url_target(url: str) -> str:
+    if not isinstance(url, str) or not url.strip():
+        return '参考网页'
+    clean = url.split('#', 1)[0].split('?', 1)[0].rstrip('/')
+    parts = [seg for seg in clean.split('/') if seg and not seg.endswith(':')]
+    if len(parts) >= 2 and '.' in parts[-1]:
+        return parts[-1][:20]
+    if len(parts) >= 2 and parts[0].endswith('github.com'):
+        return '/'.join(parts[1:3])[:20] or 'github.com'
+    return (parts[-1] if parts else '参考网页')[:20]
+
+
 def parse_codex_event(row: dict) -> list[dict]:
     payload = _object(row.get('payload'))
     kind = _text(payload.get('type'))
-    if row.get('type') == 'response_item' and kind in ('function_call', 'custom_tool_call'):
-        name = _text(payload.get('name'))
-        args = _object(payload.get('arguments')) if kind == 'function_call' else {'input': payload.get('input')}
-        if name == 'update_plan':
-            event = _step_event(_list(args.get('plan')))
-            return [event] if event else []
-        touched = _touched_files(name, args)
-        activity = _extract_activity(name, args, touched)
-        if touched or activity:
-            return [dict(status='working', keep_summary_if_present=True, phase_hint=_infer_tool_phase(name, args),
-                         activities=[activity] if activity else [], touched_files=touched)]
+    if row.get('type') == 'response_item':
+        if kind in ('function_call', 'custom_tool_call'):
+            name = _text(payload.get('name'))
+            args = _object(payload.get('arguments')) if kind == 'function_call' else {'input': payload.get('input')}
+            if payload.get('namespace'):
+                args = {**args, '_namespace': payload.get('namespace')}
+            if name == 'update_plan':
+                event = _step_event(_list(args.get('plan')))
+                return [event] if event else []
+            if name == 'wait':
+                return [dict(status='working', keep_summary_if_present=True)]
+            touched = _touched_files(name, args)
+            activity = _extract_activity(name, args, touched)
+            if touched or activity:
+                return [dict(status='working', keep_summary_if_present=True, phase_hint=_infer_tool_phase(name, args),
+                             activities=[activity] if activity else [], touched_files=touched)]
+            return []
+        if kind == 'web_search_call':
+            action = _object(payload.get('action'))
+            act_type = _text(action.get('type')).lower()
+            if act_type == 'open_page':
+                target = _codex_url_target(_text(action.get('url')))
+                activity = ('understand', '浏览', target)
+            elif act_type == 'find_in_page':
+                target = _concise_summary(_text(action.get('pattern')), max_len=16) or '页面内容'
+                activity = ('understand', '检索', target)
+            else:
+                queries = action.get('queries')
+                q = _text(action.get('query')) or (_text(queries[0]) if isinstance(queries, list) and queries else '')
+                q = re.sub(r'\bsite:\S+\s*', '', q).strip()
+                activity = ('understand', '搜索', _concise_summary(q, max_len=16) or '网页资料')
+            return [dict(status='working', keep_summary_if_present=True, phase_hint='定位与排查中', activities=[activity])]
+        if kind == 'message':
+            role = _text(payload.get('role')).lower()
+            raw_text = _codex_message_text(payload.get('content')).strip()
+            if role == 'user' and raw_text:
+                if raw_text.startswith(('# AGENTS.md', '<INSTRUCTIONS>', '<environment_context>', '<app-context>')):
+                    return []
+                cleaned = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', raw_text)
+                topic = _extract_clean_topic(cleaned)
+                if topic:
+                    return [dict(status='working', topic=topic, summary=topic, keep_summary_if_present=False)]
+            elif role == 'assistant' and _text(payload.get('phase')).lower() == 'commentary' and raw_text:
+                if raw_text.startswith('::'):
+                    return []
+                summary = _concise_summary(raw_text, max_len=22)
+                if summary:
+                    return [dict(status='working', summary=summary, focus=summary, phase=_phase_from_label(summary))]
+        return []
     if row.get('type') != 'event_msg':
         return []
     if kind == 'user_message':
@@ -389,6 +457,13 @@ def parse_codex_event(row: dict) -> list[dict]:
         return [dict(status='working', summary='处理任务中', reset=True, steps=[])]
     if kind == 'item_completed':
         item = _object(payload.get('item'))
+        if _text(item.get('type')) == 'UserMessage':
+            raw_text = _codex_message_text(item.get('content')).strip()
+            if raw_text and not raw_text.startswith(('# AGENTS.md', '<INSTRUCTIONS>', '<environment_context>', '<app-context>')):
+                cleaned = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', raw_text)
+                topic = _extract_clean_topic(cleaned)
+                if topic:
+                    return [dict(status='working', topic=topic, summary=topic, keep_summary_if_present=False)]
         label = _concise_summary(_text(payload.get('summary')) or _text(item.get('title')) or _text(item.get('name')), max_len=20)
         return [dict(status='working', summary=label, keep_summary_if_present=not label)]
     if kind == 'task_complete':

@@ -106,6 +106,14 @@ export interface WeatherState {
   updatedAt: number;
 }
 
+export interface TabletEcoOptions {
+  wifi: boolean;
+  bluetooth: boolean;
+  refresh60hz: boolean;
+  dnd: boolean;
+  backgroundSync: boolean;
+}
+
 export interface ConnectionMeta {
   serverTimeMs: number;
   usbConnected: boolean;
@@ -115,6 +123,7 @@ export interface ConnectionMeta {
   tabletEcoMode?: boolean;
   tabletEcoApplied?: boolean;
   tabletEcoSummary?: string[];
+  tabletEcoOptions?: TabletEcoOptions;
   buildId?: string;
 }
 
@@ -144,6 +153,7 @@ export type AirDeskCommand =
       enabled: boolean;
       preset?: 'idle' | 'music' | 'ai_working' | 'ai_waiting' | 'ai_done';
     }
-  | { type: 'tablet_eco_mode'; enabled: boolean };
+  | { type: 'tablet_eco_mode'; enabled: boolean }
+  | { type: 'tablet_eco_options'; ecoOptions: TabletEcoOptions };
 
 export type ViewMode = 'auto' | 'clock' | 'music';

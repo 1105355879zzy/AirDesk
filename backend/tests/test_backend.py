@@ -30,7 +30,7 @@ from backend.collectors.netease_probe import (
 from backend.collectors.system_collector import SystemCollector
 from backend.collectors.weather_collector import WeatherCollector
 from backend.main import AirDesk, create_app, get_or_create_lan_pin, is_loopback_host
-from backend.schemas import AiEventInput, LyricLine, MediaState, SystemMetrics, WeatherState
+from backend.schemas import AiEventInput, LyricLine, MediaState, SystemMetrics, TabletEcoOptions, WeatherState
 from backend.tablet_power import TabletPowerManager, restore_connected_sync
 from backend.usb_manager import UsbManager, parse_devices
 
@@ -1451,6 +1451,7 @@ TABLET_SUMMARY = ['已清理后台缓存', '已开启勿扰', '刷新率已降�
 
 @pytest.fixture
 def tablet(tmp_path, monkeypatch):
+    monkeypatch.setattr(media_collector, 'SETTINGS_PATH', tmp_path / 'settings.json')
     monkeypatch.delenv('AIRDESK_DEVICE_SERIAL', raising=False)
     monkeypatch.setattr('backend.usb_manager.DEVICE_CONFIG_PATH', tmp_path / 'usb_device.json')
     adb = tmp_path / 'adb.exe'
@@ -1516,6 +1517,56 @@ def test_tablet_power_apply_restore_and_preserve_originals(tablet):
     asyncio.run(run())
 
 
+def test_tablet_power_selective_apply_and_restore(tablet):
+    async def run():
+        options = TabletEcoOptions(wifi=False, bluetooth=False, background_sync=False)
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (True, TABLET_SUMMARY[1:3])
+        reads = [('settings', 'get', ns, key) for ns, key, _ in TABLET_GETS]
+        assert tablet.calls == _tablet_calls(reads + TABLET_APPLY[1:6])
+        tablet.calls.clear()
+        assert await tablet.manager.restore(tablet.adb, TABLET_SERIAL)
+        assert tablet.calls == _tablet_calls(TABLET_RESTORE[2:4] + TABLET_RESTORE[5:])
+        assert not tablet.manager.has_backup(TABLET_SERIAL)
+
+    asyncio.run(run())
+
+
+def test_tablet_power_hot_restore_wifi_keeps_other_items_active(tablet):
+    async def run():
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_SUMMARY)
+        tablet.calls.clear()
+        without_wifi = [item for item in TABLET_SUMMARY if item != '已暂停 Wi-Fi']
+        options = TabletEcoOptions(wifi=False)
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (True, without_wifi)
+        assert tablet.calls == _tablet_calls([TABLET_RESTORE[0]] + TABLET_APPLY[:6] + TABLET_APPLY[7:])
+        tablet.calls.clear()
+        # Reload the journal and verify Wi-Fi is not restored twice.
+        manager = TabletPowerManager(tablet.backup, tablet.run)
+        assert await manager.restore(tablet.adb, TABLET_SERIAL)
+        assert tablet.calls == _tablet_calls(TABLET_RESTORE[1:])
+        assert not manager.has_backup(TABLET_SERIAL)
+
+    asyncio.run(run())
+
+
+def test_tablet_power_all_options_off_restores_and_retries_on_failure(tablet):
+    async def run():
+        options = TabletEcoOptions(wifi=False, bluetooth=False, refresh_60hz=False, dnd=False, background_sync=False)
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (True, [])
+        assert tablet.calls == []
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_SUMMARY)
+        tablet.reachable = False
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (False, [])
+        assert tablet.manager.has_backup(TABLET_SERIAL)
+        tablet.reachable = True
+        tablet.calls.clear()
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (True, [])
+        assert tablet.calls == _tablet_calls(TABLET_RESTORE)
+        assert not tablet.manager.has_backup(TABLET_SERIAL)
+
+    asyncio.run(run())
+
+
 def test_tablet_power_unreachable_restore_retains_backup(tablet, monkeypatch):
     asyncio.run(tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL))
     backup = tablet.backup.read_bytes()
@@ -1554,7 +1605,8 @@ def test_tablet_power_pending_refresh_recovers_after_crash(tablet):
         assert persisted['pending_refresh_keys'] == ['system:peak_refresh_rate']
         tablet.calls.clear()
         assert await tablet.manager.restore(tablet.adb, TABLET_SERIAL)
-        assert tablet.calls == _tablet_calls(TABLET_RESTORE[:-1])
+        # Only DND ran before the interruption; the peak write was journaled.
+        assert tablet.calls == _tablet_calls(TABLET_RESTORE[2:4] + TABLET_RESTORE[5:6])
 
     asyncio.run(run())
 
@@ -1622,6 +1674,49 @@ def test_airdesk_eco_control_validates_and_toggles(client, tablet):
     assert not meta['tabletEcoMode'] and not meta['tabletEcoApplied']
     assert meta['tabletEcoSummary'] == []
     assert not tablet.manager.has_backup(TABLET_SERIAL)
+
+
+def test_airdesk_eco_options_control_persists_and_hot_syncs(client, tablet):
+    state = client.app.state.airdesk
+    state.usb.last_executable, state.usb.last_serial = tablet.adb, TABLET_SERIAL
+    state.tablet_power = tablet.manager
+    settings_path = state.media._settings_path
+    settings_path.write_text(json.dumps({'preferred_source': 'music.exe'}), encoding='utf-8')
+    request = {'type': 'tablet_eco_options'}
+    response = client.post('/api/control', json=request)
+    assert response.status_code == 422
+    assert response.json()['detail'] == 'ecoOptions is required for tablet_eco_options'
+    assert client.post('/api/control', json={**request, 'ecoOptions': None}).status_code == 422
+
+    def set_mode(enabled):
+        response = client.post('/api/control', json={'type': 'tablet_eco_mode', 'enabled': enabled})
+        assert response.json()['ok']
+
+    def set_options(options):
+        aliased = options.model_dump(by_alias=True)
+        response = client.post('/api/control', json={**request, 'ecoOptions': aliased})
+        assert (response.status_code, response.json()) == (200, {'ok': True, 'status': 'updated'})
+        meta = client.get('/api/snapshot').json()['meta']
+        assert meta['tabletEcoOptions'] == aliased
+        assert json.loads(settings_path.read_text(encoding='utf-8')) == {
+            'preferred_source': 'music.exe', 'tablet_eco_options': options.model_dump(),
+        }
+        assert state._load_eco_options() == options
+        return meta
+
+    set_mode(False)
+    options = TabletEcoOptions(refresh_60hz=False)
+    assert not set_options(options)['tabletEcoMode']
+    assert tablet.calls == []
+    set_mode(True)
+    assert state._eco_applied_serial == TABLET_SERIAL
+    tablet.calls.clear()
+    meta = set_options(options.model_copy(update={'wifi': False}))
+    assert meta['tabletEcoApplied'] and not meta['tabletEcoOptions']['refresh60hz']
+    assert '已暂停 Wi-Fi' not in meta['tabletEcoSummary']
+    assert tablet.calls[0] == _tablet_calls([TABLET_RESTORE[0]])[0]
+    assert _tablet_calls([('svc', 'wifi', 'disable')])[0] not in tablet.calls
+    set_mode(False)
 
 
 def test_airdesk_usb_recovers_stale_backup_with_eco_disabled(tablet, monkeypatch):
@@ -1835,7 +1930,8 @@ def test_tablet_restore_partial_retry_only_pending_items(tablet):
         manager = TabletPowerManager(tablet.backup, adb)
         assert not await manager.restore(tablet.adb, TABLET_SERIAL)
         pending = manager._load()[TABLET_SERIAL]
-        assert set(pending['restored_globals']) == {'wifi_on', 'zen_mode', 'auto_sync'}
+        assert '已暂停蓝牙' in pending['applied_summary']
+        assert not {'已暂停 Wi-Fi', '已开启勿扰', '已暂停自动同步'}.intersection(pending['applied_summary'])
         assert pending['touched_refresh_keys'] == pending['pending_refresh_keys'] == ['system:hw_screen_refresh_rate']
         assert all(item in tablet.calls for item in _tablet_calls([wifi, auto_sync, peak]))
         failures.clear()
@@ -2116,3 +2212,35 @@ def test_lan_pin_rate_limit_blocks_after_five_failures(tmp_path, monkeypatch):
             assert other.get('/api/snapshot', headers={'X-AirDesk-Pin': '4829'}).status_code == 200
     finally:
         reset_lan_pin_rate_limit()
+
+
+
+def test_codex_desktop_exec_web_search_js_and_commentary(tmp_path):
+    codex = tmp_path / '.codex/sessions/codex_desktop.jsonl'
+    _append(
+        codex,
+        {'type': 'event_msg', 'payload': {'type': 'task_started'}},
+        {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': '# AGENTS.md instructions\n<INSTRUCTIONS>ignore me</INSTRUCTIONS>'}]}},
+        {'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant', 'phase': 'commentary', 'content': [{'type': 'output_text', 'text': '我先看看项目说明和代码结构，再判断实用性。'}]}},
+        {'type': 'response_item', 'payload': {'type': 'web_search_call', 'action': {'type': 'open_page', 'url': 'https://raw.githubusercontent.com/user/AirDesk/main/backend/main.py'}}},
+        {'type': 'response_item', 'payload': {'type': 'web_search_call', 'action': {'type': 'search', 'query': 'site:github.com/user/AirDesk AirDesk'}}},
+        {'type': 'response_item', 'payload': {'type': 'custom_tool_call', 'name': 'exec', 'input': 'rg DynamicIsland frontend/src'}},
+        {'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'js', 'namespace': 'mcp__cua_repl', 'arguments': json.dumps({'code': 'await cua.createBrowserTab()'})}},
+        {'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant', 'phase': 'commentary', 'content': [{'type': 'output_text', 'text': '::browser-complete{title="ignore directive"}'}]}},
+    )
+
+    async def run():
+        monitor = AiMonitor(tmp_path)
+        await monitor.scan()
+        cx = next(task for task in monitor.snapshot().tasks if task.provider == 'codex')
+        assert cx.status == 'working'
+        assert cx.summary == '我先看看项目说明和代码结构，再判断实用性。'
+        assert cx.action_verb == '浏览' and cx.action_target == '网页验证'
+        assert [(item.phase, item.verb, item.target) for item in cx.recent_trail] == [
+            ('understand', '浏览', 'main.py'),
+            ('understand', '搜索', 'AirDesk'),
+            ('understand', '排查', '项目文件'),
+            ('review', '浏览', '网页验证'),
+        ]
+
+    asyncio.run(run())

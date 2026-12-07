@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { ChevronDown, ChevronUp, Clock3, EyeOff, FlaskConical, Leaf, Maximize2, Minimize2, Moon, Music2, Pause, Play, RotateCcw, Sparkles, Timer, Usb, Wand2 } from 'lucide-react';
-import type { AirDeskCommand, ViewMode } from '../types/airdesk';
+import type { AirDeskCommand, TabletEcoOptions, ViewMode } from '../types/airdesk';
 import type { SystemBadgeMode } from '../hooks/useAirDesk';
 import type { UsePomodoroResult } from '../hooks/usePomodoro';
 
@@ -47,7 +47,7 @@ interface QuickBarProps {
   usbConnected: boolean;
   ecoMode: boolean;
   ecoApplied: boolean;
-  ecoSummary: string[];
+  ecoOptions?: TabletEcoOptions;
   demoMode: boolean;
   pomodoro: UsePomodoroResult;
   dockOpen: boolean;
@@ -60,6 +60,18 @@ interface QuickBarProps {
   setSystemBadgeMode: (mode: SystemBadgeMode) => void;
   sendCommand: (cmd: AirDeskCommand) => void;
 }
+
+const DEFAULT_ECO_OPTIONS: TabletEcoOptions = {
+  wifi: true, bluetooth: true, refresh60hz: true, dnd: true, backgroundSync: true,
+};
+
+const ECO_ROWS: { key: keyof TabletEcoOptions; label: string; hint: string }[] = [
+  { key: 'wifi', label: '暂停 Wi-Fi', hint: '纯 USB 零流量' },
+  { key: 'bluetooth', label: '暂停蓝牙', hint: '连蓝牙外设可关' },
+  { key: 'refresh60hz', label: '降至 60Hz', hint: '降低屏幕功耗' },
+  { key: 'dnd', label: '开启勿扰', hint: '屏蔽弹窗通知' },
+  { key: 'backgroundSync', label: '清理后台与同步', hint: '减少后台唤醒' },
+];
 
 const POMO_PRESETS = [
   { minutes: 25, label: '番茄专注' },
@@ -101,7 +113,7 @@ export default function QuickBar({
   usbConnected,
   ecoMode,
   ecoApplied,
-  ecoSummary,
+  ecoOptions: resolvedOptions = DEFAULT_ECO_OPTIONS,
   demoMode,
   pomodoro,
   dockOpen,
@@ -411,7 +423,7 @@ export default function QuickBar({
           )}
 
           {ecoOpen && (
-            <div id="quickbar-eco" className="ad-rise ad-obsidian absolute bottom-[64px] right-0 w-[268px] rounded-[22px] p-3.5">
+            <div id="quickbar-eco" className="ad-rise ad-obsidian absolute bottom-[64px] right-0 w-[276px] rounded-[22px] p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[13px] font-medium text-white/90">副屏省电模式</h2>
                 <span role="status" className={`rounded-full px-2 py-1 text-[11px] ${
@@ -421,19 +433,41 @@ export default function QuickBar({
                   {!ecoMode ? '已关闭' : ecoApplied ? '已生效' : '待接入平板'}
                 </span>
               </div>
-              {ecoMode && (
-                <ul aria-label="省电项目" className="mt-3 flex flex-wrap gap-1.5">
-                  {[...ecoSummary, '轻量渲染'].map((item) => (
-                    <li key={item} className="rounded-full bg-white/[0.06] px-2 py-1 text-[11px] text-white/70">{item}</li>
-                  ))}
-                </ul>
-              )}
+              <div className="mt-2 grid gap-0.5" role="group" aria-label="省电项目">
+                {ECO_ROWS.map(({ key, label, hint }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="switch"
+                    aria-checked={resolvedOptions[key]}
+                    aria-label={label}
+                    aria-describedby={`eco-hint-${key}`}
+                    onClick={() => sendCommand({
+                      type: 'tablet_eco_options', ecoOptions: { ...resolvedOptions, [key]: !resolvedOptions[key] },
+                    })}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-white/[0.06] focus-visible:outline focus-visible:outline-emerald-300"
+                  >
+                    <span className="leading-tight">
+                      <span className="block text-[12px] text-white/85">{label}</span>
+                      <span id={`eco-hint-${key}`} className="block text-[10px] text-white/50">{hint}</span>
+                    </span>
+                    <span aria-hidden="true" className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
+                      resolvedOptions[key] ? 'bg-emerald-400/40 shadow-[0_0_8px_rgba(52,211,153,0.24)]' : 'bg-white/[0.12]'
+                    }`}>
+                      <span className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full transition-transform ${
+                        resolvedOptions[key] ? 'translate-x-3 bg-emerald-200' : 'bg-white/45'
+                      }`} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 px-2 text-[11px] text-white/50">轻量渲染随省电模式自动开启</p>
               <button
                 type="button"
                 onClick={() => sendCommand({ type: 'tablet_eco_mode', enabled: !ecoMode })}
                 className="mt-3 h-10 w-full rounded-full bg-emerald-400/15 text-[12px] font-medium text-emerald-100 transition-colors hover:bg-emerald-400/25"
               >
-                {ecoMode ? '恢复平板正常模式' : '开启极致纯 USB 省电'}
+                {ecoMode ? '恢复平板正常模式' : '开启副屏省电'}
               </button>
             </div>
           )}
