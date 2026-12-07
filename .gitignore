@@ -1,0 +1,28 @@
+# Python virtualenvs, caches & test artifacts
+backend/.venv/
+backend/.cache/
+backend/tools/
+.pytest_cache/
+**/__pycache__/
+*.py[cod]
+*$py.class
+
+# Frontend dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+*.local
+
+# Android shell build artifacts & private signing keys (NEVER commit keystores!)
+android-shell/.keystore/
+android-shell/build/
+android-shell/dist/*.idsig
+
+# Logs, environment, internal dev notes & OS metadata
+STATUS.md
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
+desktop.ini

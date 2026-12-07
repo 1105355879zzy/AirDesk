@@ -1,0 +1,502 @@
+@import "tailwindcss";
+
+/* ─────────────────────────────────────────────────────────────
+   AirDesk · 静谧流体风  — design tokens
+   ───────────────────────────────────────────────────────────── */
+@theme {
+  --font-sans: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC",
+    "HarmonyOS Sans", "PingFang SC", "MiSans", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --color-ink: #07080b;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background: #07080b;
+  }
+  body {
+    margin: 0;
+    color: #fff;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+  button {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:focus-visible,
+  input:focus-visible {
+    outline: 1px solid rgba(255, 255, 255, 0.35);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  /* Whisper-thin translucent glass with an inner top specular sheen */
+  .ad-glass {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.022) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    backdrop-filter: blur(28px) saturate(140%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.09),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.015),
+      0 24px 60px -28px rgba(0, 0, 0, 0.7);
+  }
+
+  /* Darker frosted obsidian, used by the Dynamic Island */
+  .ad-obsidian {
+    background: linear-gradient(180deg, rgba(22, 24, 30, 0.82) 0%, rgba(9, 10, 13, 0.9) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    -webkit-backdrop-filter: blur(30px) saturate(150%);
+    backdrop-filter: blur(30px) saturate(150%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.1),
+      0 18px 50px -18px rgba(0, 0, 0, 0.85),
+      0 2px 10px -4px rgba(0, 0, 0, 0.6);
+  }
+
+  .ad-eco .ad-glass,
+  .ad-eco .ad-obsidian {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .ad-eco .ad-glass { background: rgba(12, 14, 20, 0.92); }
+  .ad-eco .ad-obsidian { background: rgba(10, 12, 17, 0.96); }
+
+  .ad-eco .ad-drift-a,
+  .ad-eco .ad-drift-b,
+  .ad-eco .ad-drift-c {
+    animation: none;
+  }
+
+  /* Soft silver-white vertical sheen for clock digits */
+  .ad-silver {
+    background-image: linear-gradient(180deg, #ffffff 0%, #eef0f4 38%, #c4c9d2 78%, #9aa0ab 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .ad-mask-y {
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 20%, #000 76%, transparent 100%);
+    mask-image: linear-gradient(180deg, transparent 0%, #000 20%, #000 76%, transparent 100%);
+  }
+
+  .ad-no-scrollbar {
+    scrollbar-width: none;
+  }
+  .ad-no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Hairline range input (uses --fill custom property) */
+  .ad-range {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 22px;
+    background: transparent;
+    cursor: pointer;
+    touch-action: none;
+  }
+  .ad-range::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.82) 0%,
+      rgba(255, 255, 255, 0.82) var(--fill, 0%),
+      rgba(255, 255, 255, 0.13) var(--fill, 0%),
+      rgba(255, 255, 255, 0.13) 100%
+    );
+  }
+  .ad-range::-moz-range-track {
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.13);
+  }
+  .ad-range::-moz-range-progress {
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.82);
+  }
+  .ad-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -6.5px;
+    border-radius: 999px;
+    background: #f4f5f7;
+    border: none;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.12);
+    transition: transform 300ms var(--ease-spring);
+  }
+  .ad-range:active::-webkit-slider-thumb {
+    transform: scale(1.18);
+  }
+  .ad-range::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: #f4f5f7;
+    border: none;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Motion
+   ───────────────────────────────────────────────────────────── */
+@keyframes ad-drift-a {
+  0% { transform: translate3d(-4%, -3%, 0) scale(1); }
+  50% { transform: translate3d(7%, 6%, 0) scale(1.12); }
+  100% { transform: translate3d(-2%, 4%, 0) scale(0.96); }
+}
+@keyframes ad-drift-b {
+  0% { transform: translate3d(5%, 3%, 0) scale(1.05); }
+  50% { transform: translate3d(-8%, -5%, 0) scale(0.94); }
+  100% { transform: translate3d(3%, -6%, 0) scale(1.1); }
+}
+@keyframes ad-drift-c {
+  0% { transform: translate3d(0, 0, 0) scale(0.92); }
+  50% { transform: translate3d(-6%, 8%, 0) scale(1.08); }
+  100% { transform: translate3d(8%, -3%, 0) scale(1); }
+}
+.ad-drift-a { animation: ad-drift-a 42s ease-in-out infinite alternate; }
+.ad-drift-b { animation: ad-drift-b 53s ease-in-out infinite alternate; }
+.ad-drift-c { animation: ad-drift-c 61s ease-in-out infinite alternate; }
+
+@keyframes ad-colon {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.32; }
+}
+.ad-colon { animation: ad-colon 1s ease-in-out infinite; }
+
+@keyframes ad-burn {
+  0% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(7px, -5px, 0); }
+  40% { transform: translate3d(-5px, 6px, 0); }
+  60% { transform: translate3d(-8px, -3px, 0); }
+  80% { transform: translate3d(4px, 7px, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+.ad-burn { animation: ad-burn 300s ease-in-out infinite; }
+
+@keyframes ad-aura {
+  0%, 100% { opacity: 0.38; }
+  50% { opacity: 1; }
+}
+.ad-aura { animation: ad-aura 3.8s ease-in-out infinite; }
+
+@keyframes ad-breathe-dot {
+  0%, 100% { transform: scale(0.85); opacity: 0.65; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+.ad-breathe-dot { animation: ad-breathe-dot 2.2s ease-in-out infinite; }
+
+@keyframes ad-halo {
+  0% { transform: scale(0.6); opacity: 0.55; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+.ad-halo { animation: ad-halo 2.2s var(--ease-spring) infinite; }
+
+@keyframes ad-spin {
+  to { transform: rotate(360deg); }
+}
+.ad-spin { animation: ad-spin 1.1s linear infinite; }
+
+@keyframes ad-think {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-1.5px); }
+}
+.ad-think { animation: ad-think 1.4s ease-in-out infinite; }
+
+@keyframes ad-eq {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+.ad-eq { animation: ad-eq 1.1s ease-in-out infinite; transform-origin: bottom; }
+
+@keyframes ad-shimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -20% 0; }
+}
+.ad-shimmer {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.14) 50%, rgba(255, 255, 255, 0.05) 100%);
+  background-size: 250% 100%;
+  animation: ad-shimmer 2.4s ease-in-out infinite;
+}
+
+@keyframes ad-rise {
+  from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.ad-rise { animation: ad-rise 480ms var(--ease-spring) both; }
+
+@keyframes ad-drop {
+  from { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.ad-drop { animation: ad-drop 520ms var(--ease-spring) both; transform-origin: top center; }
+
+@keyframes ad-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+.ad-indeterminate { animation: ad-indeterminate 1.8s var(--ease-spring) infinite; }
+
+@keyframes ad-line-swell {
+  0% { opacity: 0.48; transform: scale(1); }
+  28% { opacity: 0.66; transform: scale(1.045); }
+  100% { opacity: 0.5; transform: scale(1); }
+}
+.ad-line-swell { animation: ad-line-swell 1.35s var(--ease-spring) both; }
+
+@keyframes ad-heart-pop {
+  0% { transform: scale(0.82); }
+  45% { transform: scale(1.22); }
+  100% { transform: scale(1); }
+}
+.ad-heart-pop { animation: ad-heart-pop 380ms var(--ease-spring) both; }
+
+@keyframes ad-focus-toast {
+  0%, 100% { opacity: 0; }
+  9%, 78% { opacity: 1; }
+}
+.ad-focus-toast { animation: ad-focus-toast 2.5s ease both; }
+
+@keyframes ad-cover-feedback {
+  0% { opacity: 0; transform: scale(0.84); }
+  22%, 68% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.05); }
+}
+.ad-cover-feedback { animation: ad-cover-feedback 850ms var(--ease-spring) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-cover-feedback { animation-name: ad-focus-toast; }
+}
+
+@keyframes ad-lyric-active {
+  0% { opacity: 0.72; }
+  40% { opacity: 1; }
+  100% { opacity: 1; }
+}
+.ad-lyric-active { animation: ad-lyric-active 460ms var(--ease-spring) both; }
+
+@keyframes ad-cover-tide {
+  0%, 100% { opacity: 0.36; transform: scale(1); }
+  50% { opacity: 0.43; transform: scale(1.022); }
+}
+.ad-cover-tide {
+  animation: ad-cover-tide 10s ease-in-out infinite;
+}
+.ad-eco .ad-cover-tide {
+  animation: none;
+  opacity: 0.38;
+}
+
+@keyframes ad-progress-flow {
+  0% { transform: translate3d(-110%, 0, 0); opacity: 0; }
+  14% { opacity: 1; }
+  84% { opacity: 1; }
+  100% { transform: translate3d(240%, 0, 0); opacity: 0; }
+}
+.ad-progress-flow {
+  animation: ad-progress-flow 1.85s cubic-bezier(0.35, 0, 0.25, 1) infinite;
+}
+@keyframes ad-step-pulse {
+  0%, 100% { opacity: 0.28; }
+  50% { opacity: 0.68; }
+}
+.ad-step-pulse {
+  animation: ad-step-pulse 2.2s ease-in-out infinite;
+}
+@keyframes ad-step-pulse-quiet {
+  0%, 100% { opacity: 0.2; }
+  50% { opacity: 0.46; }
+}
+.ad-step-pulse-quiet {
+  animation: ad-step-pulse-quiet 3.4s ease-in-out infinite;
+}
+
+/* ── Poetic loose lyrics page ─────────────────────────────
+   Fixed font-size and weight; hierarchy comes from opacity, scale, and a small nudge,
+   so changing lines never reflows the layout.
+   Breathing space: ordinary gaps 14–30px (portrait 12–24px);
+   interludes (> 4.5s) become 38–48px (portrait 30–38px) of quiet, empty space. */
+.ad-lyric-line {
+  --ad-lyric-nudge: 6px;
+  padding-top: 6px;
+  padding-bottom: calc(14px + 16px * var(--breath, 0.5));
+  will-change: transform, opacity;
+}
+.ad-lyric-line.is-interlude {
+  padding-bottom: calc(38px + 10px * var(--rest, 0));
+}
+.ad-lyric-text {
+  font-weight: 500;
+  transform-origin: left center;
+  line-height: 1.38;
+  letter-spacing: 0.02em;
+  text-wrap: balance;
+  font-variation-settings: normal;
+  font-feature-settings: "palt" 1;
+  line-break: strict;
+  /* duration is set inline: 560ms by default, 600ms ink-dry release on the just-finished line */
+  transition-property: transform, color, text-shadow;
+  transition-duration: 560ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ad-lyric-serif {
+  font-family: "Songti SC", "Noto Serif SC", "STSong", "Source Han Serif SC", Georgia, serif;
+  font-weight: 300;
+  line-height: 1.45;
+  letter-spacing: 0.03em;
+  text-wrap: balance;
+  font-feature-settings: "palt" 1;
+  line-break: strict;
+}
+@media (orientation: portrait) {
+  .ad-lyric-line {
+    --ad-lyric-nudge: 4px;
+    padding-top: 5px;
+    padding-bottom: calc(12px + 12px * var(--breath, 0.5));
+  }
+  .ad-lyric-line.is-interlude {
+    padding-bottom: calc(30px + 8px * var(--rest, 0));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-lyric-line,
+  .ad-lyric-text,
+  .ad-lyric-serif {
+    transition: none !important;
+  }
+  .ad-lyric-active {
+    animation: none;
+  }
+}
+
+@keyframes ad-calm-marquee {
+  0%, 22% { transform: translate3d(0, 0, 0); }
+  58%, 74% { transform: translate3d(var(--marquee-shift, 0px), 0, 0); }
+  94%, 100% { transform: translate3d(0, 0, 0); }
+}
+.ad-calm-marquee { animation: ad-calm-marquee 11s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-drift-a,
+  .ad-drift-b,
+  .ad-drift-c,
+  .ad-burn,
+  .ad-shimmer,
+  .ad-indeterminate,
+  .ad-cover-tide,
+  .ad-progress-flow,
+  .ad-step-pulse,
+  .ad-step-pulse-quiet,
+  .ad-line-swell,
+  .ad-eq {
+    animation: none;
+  }
+}
+
+/* Phone-only layouts: neither query matches the MatePad in either orientation. */
+@media (max-width: 539px) and (orientation: portrait) {
+  .ad-music-shell {
+    padding: max(68px, calc(env(safe-area-inset-top) + 56px)) 16px
+      max(56px, calc(env(safe-area-inset-bottom) + 44px));
+  }
+
+  .ad-music-grid {
+    flex-direction: column;
+    gap: 14px;
+    align-items: stretch;
+    justify-content: flex-start;
+  }
+
+  .ad-music-left {
+    width: 100%;
+    height: auto;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ad-music-cover-row {
+    display: grid;
+    grid-template-columns: minmax(0, 132px) minmax(0, 1fr);
+    align-items: center;
+    column-gap: 14px;
+    max-width: none;
+  }
+
+  .ad-music-cover-wrap {
+    max-width: 132px;
+    margin: 0 auto;
+  }
+
+  .ad-music-meta {
+    min-width: 0;
+    margin-top: 0;
+  }
+
+  .ad-music-scrubber,
+  .ad-music-controls {
+    grid-column: 1 / -1;
+    margin-top: 8px;
+  }
+
+  .ad-music-right {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+  }
+
+  .ad-music-weather {
+    grid-column: 1 / -1;
+    margin-top: 8px;
+  }
+
+  .ad-island-capsule {
+    --ad-island-gutter: 116px;
+    max-width: calc(100vw - 116px) !important;
+  }
+
+  .ad-sys-vram {
+    display: none;
+  }
+}
+
+@media (max-height: 430px) and (orientation: landscape) {
+  .ad-music-shell {
+    padding-top: 52px;
+    padding-bottom: 40px;
+  }
+
+  .ad-music-cover-wrap {
+    /* Reserve vertical room for metadata, scrubber and playback controls. */
+    max-width: min(210px, 52vh, max(48px, calc(100dvh - 246px)));
+  }
+
+  .ad-music-meta,
+  .ad-music-scrubber,
+  .ad-music-controls {
+    margin-top: 6px;
+  }
+
+  .ad-audio-outputs {
+    max-height: min(210px, max(72px, calc(100dvh - 178px)));
+  }
+}
