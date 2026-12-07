@@ -415,6 +415,32 @@
 
 /* Phone-only layouts: neither query matches the MatePad in either orientation. */
 @media (max-width: 539px) and (orientation: portrait) {
+  .ad-quickbar {
+    display: grid;
+    width: min(calc(100vw - 20px), 360px);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    justify-items: center;
+    border-radius: 24px;
+  }
+
+  .ad-quickbar-connection {
+    grid-column: span 2;
+  }
+
+  .ad-quickbar-views {
+    grid-column: span 5;
+  }
+
+  .ad-quickbar-divider,
+  .ad-quickbar-demo-label {
+    display: none;
+  }
+
+  .ad-quickbar > button {
+    width: 100%;
+    padding-inline: 0;
+  }
+
   .ad-music-shell {
     padding: max(68px, calc(env(safe-area-inset-top) + 56px)) 16px
       max(56px, calc(env(safe-area-inset-bottom) + 44px));

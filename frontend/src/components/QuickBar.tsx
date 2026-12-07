@@ -277,7 +277,7 @@ export default function QuickBar({
         >
           {/* Demo popover */}
           {demoOpen && (
-            <div className="ad-rise ad-obsidian absolute bottom-[64px] right-0 w-[220px] rounded-[22px] !bg-[#0b0d13]/95 p-1.5">
+            <div className="ad-rise ad-obsidian absolute bottom-[calc(100%+8px)] right-0 w-[220px] rounded-[22px] !bg-[#0b0d13]/95 p-1.5">
               <div className="px-3 pb-1 pt-2 text-[10.5px] tracking-[0.2em] text-white/35">演示预设</div>
               {DEMO_OPTIONS.map((opt) => {
                 const active = activePreset === opt.label;
@@ -315,7 +315,7 @@ export default function QuickBar({
 
           {/* Pomodoro popover */}
           {pomoOpen && (
-            <div className="ad-rise ad-obsidian absolute bottom-[64px] left-1/2 w-[250px] -translate-x-1/2 rounded-[22px] !bg-[#0b0d13]/95 p-2">
+            <div className="ad-rise ad-obsidian absolute bottom-[calc(100%+8px)] left-1/2 w-[250px] -translate-x-1/2 rounded-[22px] !bg-[#0b0d13]/95 p-2">
               <div className="px-2.5 pb-1.5 pt-1 text-[10.5px] tracking-[0.2em] text-white/35">灵动岛番茄钟</div>
               <div className="grid grid-cols-2 gap-1.5">
                 {POMO_PRESETS.map((p) => (
@@ -360,7 +360,7 @@ export default function QuickBar({
 
           {/* Dim popover */}
           {dimOpen && (
-            <div className="ad-rise ad-obsidian absolute bottom-[64px] left-1/2 w-[260px] -translate-x-1/2 rounded-[22px] !bg-[#0b0d13]/95 px-4 py-3.5">
+            <div className="ad-rise ad-obsidian absolute bottom-[calc(100%+8px)] left-1/2 w-[260px] -translate-x-1/2 rounded-[22px] !bg-[#0b0d13]/95 px-4 py-3.5">
               <div className="flex items-center justify-between text-[11px] tracking-[0.14em] text-white/45">
                 <span>夜间调暗</span>
                 <span className="font-mono tabular-nums text-white/65">{dimPct}%</span>
@@ -423,7 +423,7 @@ export default function QuickBar({
           )}
 
           {ecoOpen && (
-            <div id="quickbar-eco" className="ad-rise ad-obsidian absolute bottom-[64px] right-0 w-[276px] rounded-[22px] p-3.5">
+            <div id="quickbar-eco" className="ad-rise ad-obsidian absolute bottom-[calc(100%+8px)] right-0 w-[276px] rounded-[22px] p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[13px] font-medium text-white/90">副屏省电模式</h2>
                 <span role="status" className={`rounded-full px-2 py-1 text-[11px] ${
@@ -472,9 +472,9 @@ export default function QuickBar({
             </div>
           )}
 
-          <div className="ad-glass flex max-w-[calc(100vw-20px)] touch-none items-center gap-1 rounded-full p-1.5 portrait:gap-0.5 portrait:p-1" {...swipeHandlers}>
+          <div className="ad-glass ad-quickbar flex max-w-[calc(100vw-20px)] touch-none items-center gap-1 rounded-full p-1.5 portrait:gap-0.5 portrait:p-1" {...swipeHandlers}>
             {/* Connection dot */}
-            <div className="flex h-11 items-center gap-2 pl-3 pr-2 portrait:h-10 portrait:pl-2.5 portrait:pr-1.5" title={statusLabel} aria-label={statusLabel}>
+            <div className="ad-quickbar-connection flex h-11 items-center gap-2 pl-3 pr-2 portrait:h-10 portrait:pl-2.5 portrait:pr-1.5" title={statusLabel} aria-label={statusLabel}>
               <span className="relative flex h-2 w-2">
                 {!connected && <span className="ad-halo absolute inset-0 rounded-full" style={{ background: statusColor }} />}
                 <span className="relative h-2 w-2 rounded-full" style={{ background: statusColor, boxShadow: `0 0 8px ${statusColor}` }} />
@@ -482,10 +482,10 @@ export default function QuickBar({
               {usbConnected && connected && <Usb className="h-3.5 w-3.5 text-white/40" strokeWidth={1.8} />}
             </div>
 
-            <span className="mx-1 h-5 w-px bg-white/[0.08] portrait:mx-0.5" />
+            <span className="ad-quickbar-divider mx-1 h-5 w-px bg-white/[0.08] portrait:mx-0.5" />
 
             {/* Segmented view switch */}
-            <div className="relative flex rounded-full bg-white/[0.035] p-[3px]">
+            <div className="ad-quickbar-views relative flex rounded-full bg-white/[0.035] p-[3px]">
               <span
                 aria-hidden
                 className="absolute bottom-[3px] top-[3px] w-[76px] rounded-full bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-transform duration-[600ms] ease-[cubic-bezier(0.22,1,0.36,1)] portrait:w-[60px]"
@@ -507,7 +507,7 @@ export default function QuickBar({
               ))}
             </div>
 
-            <span className="mx-1 h-5 w-px bg-white/[0.08] portrait:mx-0.5" />
+            <span className="ad-quickbar-divider mx-1 h-5 w-px bg-white/[0.08] portrait:mx-0.5" />
 
             <button
               type="button"
@@ -572,12 +572,12 @@ export default function QuickBar({
                 setPomoOpen(false);
                 setEcoOpen(false);
               }}
-              className={`flex h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-90 ${
+              className={`ad-quickbar-demo flex h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-90 ${
                 demoOpen || demoMode ? 'bg-white/[0.1] text-white/90' : 'text-white/50 hover:bg-white/[0.05] hover:text-white/85'
               }`}
             >
               <FlaskConical className="h-[15px] w-[15px] shrink-0" strokeWidth={1.7} />
-              <span className="whitespace-nowrap text-[12.5px]">演示</span>
+              <span className="ad-quickbar-demo-label whitespace-nowrap text-[12.5px]">演示</span>
               {demoMode && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#f5b862]" />}
             </button>
             <button
