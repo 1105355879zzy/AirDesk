@@ -265,10 +265,13 @@ export function useAirDesk(): UseAirDeskResult {
     let attempt = 0;
     let reconnectTimer: number | undefined;
     let snapshotRequest: AbortController | undefined;
+    let lastMessageAt = 0;
+    let watchdog: number | undefined;
 
     const stop = () => {
       stopped = true;
       window.clearTimeout(reconnectTimer);
+      window.clearInterval(watchdog);
       snapshotRequest?.abort();
       const ws = wsRef.current;
       wsRef.current = null;
@@ -348,9 +351,21 @@ export function useAirDesk(): UseAirDeskResult {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(withPin(`${protocol}//${window.location.host}/ws`, lanPin));
       wsRef.current = ws;
+      lastMessageAt = Date.now();
+
+      ws.onopen = () => {
+        if (stopped || wsRef.current !== ws) return;
+        lastMessageAt = Date.now();
+        watchdog = window.setInterval(() => {
+          if (wsRef.current === ws && ws.readyState === WebSocket.OPEN && Date.now() - lastMessageAt > 8000) {
+            reconnectNow();
+          }
+        }, 3000);
+      };
 
       ws.onmessage = (event) => {
         if (stopped || wsRef.current !== ws) return;
+        lastMessageAt = Date.now();
         try {
           if (applySnapshot(JSON.parse(event.data) as AirDeskSnapshot)) {
             receivedFrame = true;
@@ -364,6 +379,7 @@ export function useAirDesk(): UseAirDeskResult {
 
       ws.onclose = (event) => {
         if (stopped || wsRef.current !== ws) return;
+        window.clearInterval(watchdog);
         wsRef.current = null;
         setConnected(false);
         if (event.code === 4401) {
@@ -374,6 +390,28 @@ export function useAirDesk(): UseAirDeskResult {
         attempt += 1;
         reconnectTimer = window.setTimeout(connect, delay);
       };
+    };
+
+    const reconnectNow = () => {
+      if (stopped) return;
+      window.clearTimeout(reconnectTimer);
+      window.clearInterval(watchdog);
+      const ws = wsRef.current;
+      wsRef.current = null;
+      setConnected(false);
+      // Don't wait for a close handshake on a half-open socket.
+      ws?.close();
+      connect();
+    };
+
+    const recoverConnection = () => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState >= WebSocket.CLOSING || Date.now() - lastMessageAt > 5000) {
+        reconnectNow();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') recoverConnection();
     };
 
     if (IS_STATIC_DEMO) {
@@ -391,8 +429,14 @@ export function useAirDesk(): UseAirDeskResult {
       return;
     }
 
+    window.addEventListener('online', recoverConnection);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     connect();
-    return stop;
+    return () => {
+      window.removeEventListener('online', recoverConnection);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stop();
+    };
   }, [lanPin, lanAuthRequired]);
 
   const ecoMode = Boolean(snapshot.meta.tabletEcoMode);

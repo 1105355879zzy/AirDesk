@@ -38,6 +38,15 @@ _OUTPUT_KINDS = (
     ('display', re.compile(r'nvidia|amd high definition|hdmi|displayport|monitor|q24', re.I)),
 )
 _OUTPUT_ORDER = {'headphones': 0, 'speaker': 1, 'display': 2, 'virtual': 3}
+_MUSIC_APPS = re.compile(
+    r'cloudmusic|qqmusic|spotify|applemusic|kugou|kuwo|foobar2000|musicbee|aimp|tidal|yesplaymusic|lx-music|listen1|itunes|qobuz|deezer|cider',
+    re.I,
+)
+_BROWSER_APPS = re.compile(
+    r'msedge|chrome|firefox|brave|opera|vivaldi|arc\.exe|360se|360chrome|quark|waterfox|zen',
+    re.I,
+)
+_STICKY_GRACE_SECONDS = 3.5
 
 
 class MediaCollector:
@@ -84,6 +93,8 @@ class MediaCollector:
         self.last_netease_song_id: str | None = None
         self._last_netease_playing: MediaState | None = None
         self._awaiting_netease_id: str | None = None
+        self._sticky_source: str | None = None
+        self._sticky_playing_at: float = 0.0
 
     @staticmethod
     def valid_source(source: str | None) -> bool:
@@ -121,6 +132,8 @@ class MediaCollector:
         self._last_netease_playing = None
         self._awaiting_netease_id = None
         self._active_cover = ('', None)
+        self._sticky_source = None
+        self._sticky_playing_at = 0.0
         return True
 
     async def close(self) -> None:
@@ -198,16 +211,78 @@ class MediaCollector:
         return ([current] if current is not None else []) + sessions
 
     @staticmethod
-    def _select_session(sessions, playing_status, preferred_source):
+    def _source_tier(app_id: str) -> int:
+        if _MUSIC_APPS.search(app_id):
+            return 0  # Dedicated music players always beat browser tabs
+        if _BROWSER_APPS.search(app_id):
+            return 2  # Browser tabs (Bilibili / Twitter / auto-play videos) never hijack music
+        return 1
+
+    @staticmethod
+    def _is_session_playing(session, playing_status) -> bool:
+        try:
+            return session.get_playback_info().playback_status == playing_status
+        except Exception:
+            return False
+
+    @classmethod
+    def _select_session(
+        cls,
+        sessions,
+        playing_status,
+        preferred_source: str,
+        *,
+        sticky_source: str | None = None,
+        sticky_grace: bool = False,
+    ):
         source = preferred_source.lower()
-        matching = [s for s in sessions if source == 'auto' or source in (s.source_app_user_model_id or '').lower()]
-        for session in matching:
-            try:
-                if session.get_playback_info().playback_status == playing_status:
-                    return session
-            except Exception:
+        sticky = (sticky_source or '').lower()
+        # Deduplicate while preserving order (Windows current_session first).
+        deduped = []
+        seen: set[str] = set()
+        for s in sessions:
+            app = (s.source_app_user_model_id or '').lower()
+            if app and app in seen:
                 continue
-        return matching[0] if matching else None
+            if app:
+                seen.add(app)
+            deduped.append((s, app))
+
+        if source != 'auto':
+            exact = [item for item in deduped if item[1] == source]
+            matching = exact or [item for item in deduped if source in item[1]]
+            for session, _ in matching:
+                if cls._is_session_playing(session, playing_status):
+                    return session
+            return matching[0][0] if matching else None
+
+        if not deduped:
+            return None
+
+        ranked = [
+            (session, app, cls._is_session_playing(session, playing_status), cls._source_tier(app))
+            for session, app in deduped
+        ]
+        playing = [item for item in ranked if item[2]]
+        sticky_item = next((item for item in ranked if sticky and item[1] == sticky), None)
+
+        if playing:
+            best_tier = min(item[3] for item in playing)
+            # Shield a higher-priority sticky source (e.g. music app buffering during track skip)
+            # from being hijacked by a lower-priority source (e.g. browser video) for a brief grace window.
+            if sticky_grace and sticky_item is not None and sticky_item[3] < best_tier:
+                return sticky_item[0]
+            best_playing = [item for item in playing if item[3] == best_tier]
+            if sticky:
+                for item in best_playing:
+                    if item[1] == sticky:
+                        return item[0]
+            return best_playing[0][0]
+
+        if sticky_item is not None:
+            return sticky_item[0]
+        ranked.sort(key=lambda item: item[3])
+        return ranked[0][0]
 
     async def collect(self) -> MediaState:
         media = MediaState(preferred_source=self.preferred_source)
@@ -231,7 +306,11 @@ class MediaCollector:
 
         try:
             sessions = await self._sessions()
-            session = self._select_session(sessions, Playback.PLAYING, preferred_source)
+            grace = (time.monotonic() - self._sticky_playing_at) <= _STICKY_GRACE_SECONDS
+            session = self._select_session(
+                sessions, Playback.PLAYING, preferred_source,
+                sticky_source=self._sticky_source, sticky_grace=grace,
+            )
         except Exception:
             self._manager = None
             sessions, session = [], None
@@ -250,6 +329,10 @@ class MediaCollector:
         now = time.time()
         playing = session.get_playback_info().playback_status == Playback.PLAYING
         app = session.source_app_user_model_id or ''
+        if app:
+            self._sticky_source = app.lower()
+            if playing:
+                self._sticky_playing_at = time.monotonic()
         title, artist, album = props.title or '', props.artist or '', props.album_title or ''
         start = timeline.start_time.total_seconds()
         duration = max(0, int((timeline.end_time.total_seconds() - start) * 1000))
@@ -567,7 +650,11 @@ class MediaCollector:
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback
 
         try:
-            session = self._select_session(await self._sessions(), Playback.PLAYING, preferred_source)
+            grace = (time.monotonic() - self._sticky_playing_at) <= _STICKY_GRACE_SECONDS
+            session = self._select_session(
+                await self._sessions(), Playback.PLAYING, preferred_source,
+                sticky_source=self._sticky_source, sticky_grace=grace,
+            )
             return bool(await getattr(session, method)()) if session is not None else False
         except Exception:
             self._manager = None

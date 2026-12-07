@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAirDesk } from './hooks/useAirDesk';
 import { usePomodoro } from './hooks/usePomodoro';
 import FluidAmbient from './components/FluidAmbient';
 import DynamicIsland from './components/DynamicIsland';
 import ClockView from './components/ClockView';
+import FocusView from './components/FocusView';
+import DailyFootprintCard from './components/DailyFootprintCard';
 import MusicLyricsView from './components/MusicLyricsView';
 import SystemBadge from './components/SystemBadge';
 import QuickBar from './components/QuickBar';
@@ -116,7 +118,15 @@ export default function App() {
     toggleFullscreen,
     sendCommand,
   } = useAirDesk();
-  const pomodoro = usePomodoro();
+  const reportFocus = useCallback((minutes: number) => sendCommand({ type: 'pomodoro_completed', minutes }), [sendCommand]);
+  const pomodoro = usePomodoro(reportFocus);
+  const [dailyOpen, setDailyOpen] = useState(false);
+  const showDaily = dailyOpen && Boolean(snapshot.daily) && !pureFocus && !lanAuthRequired;
+  const openDaily = () => setDailyOpen(true);
+  const closeDaily = useCallback(() => setDailyOpen(false), []);
+  useEffect(() => {
+    if (pureFocus || lanAuthRequired) setDailyOpen(false);
+  }, [pureFocus, lanAuthRequired]);
   const [dockOpen, setDockOpen] = useState(false);
   const [offlineDebounced, setOfflineDebounced] = useState(false);
   const offlineLong = !connected && !lanAuthRequired && offlineDebounced;
@@ -155,7 +165,9 @@ export default function App() {
   const mediaTrackKey = `${media.title}|${media.artist}|${media.durationMs}`;
   const autoMusic = useAutoMusic(media.isAvailable, media.isPlaying, mediaTrackKey);
 
-  const showMusic = viewMode === 'music' || (viewMode === 'auto' && autoMusic && !offlineLong);
+  const showFocus = viewMode === 'focus';
+  const showMusic = !showFocus && (viewMode === 'music' || (viewMode === 'auto' && autoMusic && !offlineLong));
+  const showClock = !showFocus && !showMusic;
   const vramTotal = system.vramTotalGb ?? 0;
   const highLoad = (system.gpuTempC ?? 0) >= 72 || system.cpuPercent >= 80 ||
     (vramTotal > 0 && (system.vramUsedGb ?? 0) / vramTotal >= 0.85);
@@ -215,16 +227,18 @@ export default function App() {
         }
       }}
     >
-      <div className="contents" inert={lanAuthRequired}>
+      <div className="contents" inert={lanAuthRequired || showDaily}>
         <FluidAmbient coverDataUrl={media.coverDataUrl} useCover={showMusic && media.isAvailable} attention={pureFocus ? null : attention} ecoMode={ecoMode} />
 
         {/* Views — crossfade + scale (hold blank dark canvas until first snapshot arrives to prevent reload clock flash) */}
-        <section className="absolute inset-0 z-10" style={layer(hydrated && !showMusic)} inert={!hydrated || showMusic || dockOpen} aria-hidden={!hydrated || showMusic}>
+        <section className="absolute inset-0 z-10" style={layer(hydrated && showClock)} inert={!hydrated || !showClock || dockOpen} aria-hidden={!hydrated || !showClock}>
           <ClockView
             media={media}
             weather={snapshot.weather}
             showNowPlaying={!pureFocus && viewMode === 'clock' && media.isAvailable && media.isPlaying}
             onOpenMusic={() => setViewMode('music')}
+            daily={snapshot.daily}
+            onOpenDaily={pureFocus ? undefined : openDaily}
           />
         </section>
         <section className="absolute inset-0 z-10" style={layer(hydrated && showMusic)} inert={!hydrated || !showMusic || dockOpen} aria-hidden={!hydrated || !showMusic}>
@@ -232,7 +246,7 @@ export default function App() {
             media={media}
             weather={snapshot.weather}
             livePositionMs={livePositionMs}
-            visible={showMusic}
+            visible={hydrated && showMusic}
             offline={offlineLong}
             postControl={postControl}
             pureFocus={pureFocus}
@@ -246,6 +260,17 @@ export default function App() {
           />
         </section>
 
+        <section className="absolute inset-0 z-10" style={layer(hydrated && showFocus)} inert={!hydrated || !showFocus || dockOpen} aria-hidden={!hydrated || !showFocus}>
+          <FocusView
+            pomodoro={pomodoro}
+            media={media}
+            visible={hydrated && showFocus}
+            ecoMode={ecoMode}
+            pureFocus={pureFocus}
+            onOpenMusic={() => setViewMode('music')}
+          />
+        </section>
+
         {!pureFocus && (
           <div inert={dockOpen}>
             <DynamicIsland
@@ -253,6 +278,7 @@ export default function App() {
               tasks={ai.tasks}
               connected={connected}
               pomodoro={pomodoro}
+              suppressStandalonePomo={showFocus && pomodoro.status !== 'finished'}
               sendCommand={sendCommand}
             />
           </div>
@@ -280,6 +306,8 @@ export default function App() {
           setAutoNightDim={setAutoNightDim}
           systemBadgeMode={systemBadgeMode}
           setSystemBadgeMode={setSystemBadgeMode}
+          daily={snapshot.daily}
+          onOpenDaily={openDaily}
           sendCommand={sendCommand}
         />
 
@@ -309,6 +337,7 @@ export default function App() {
         )}
 
       </div>
+      {showDaily && snapshot.daily && <DailyFootprintCard daily={snapshot.daily} onClose={closeDaily} />}
       {lanAuthRequired && <LanPinOverlay submitLanPin={submitLanPin} error={lanAuthError} />}
 
       {/* Night-dim veil */}

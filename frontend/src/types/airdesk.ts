@@ -127,6 +127,22 @@ export interface ConnectionMeta {
   buildId?: string;
 }
 
+export interface DailyTopTrack {
+  title: string;
+  artist: string;
+  count: number;
+}
+
+export interface DailySummary {
+  date: string;
+  songsPlayed: number;
+  listeningMinutes: number;
+  topTrack: DailyTopTrack | null;
+  aiCompleted: number;
+  aiByProvider: Record<string, number>;
+  focusMinutes: number;
+}
+
 export interface AirDeskSnapshot {
   media: MediaState;
   ai: {
@@ -136,6 +152,7 @@ export interface AirDeskSnapshot {
   system: SystemMetrics;
   weather?: WeatherState | null;
   meta: ConnectionMeta;
+  daily?: DailySummary | null;
 }
 
 export type AirDeskCommand =
@@ -154,6 +171,7 @@ export type AirDeskCommand =
       preset?: 'idle' | 'music' | 'ai_working' | 'ai_waiting' | 'ai_done';
     }
   | { type: 'tablet_eco_mode'; enabled: boolean }
-  | { type: 'tablet_eco_options'; ecoOptions: TabletEcoOptions };
+  | { type: 'tablet_eco_options'; ecoOptions: TabletEcoOptions }
+  | { type: 'pomodoro_completed'; minutes: number };
 
-export type ViewMode = 'auto' | 'clock' | 'music';
+export type ViewMode = 'auto' | 'clock' | 'music' | 'focus';

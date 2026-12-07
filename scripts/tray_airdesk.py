@@ -28,6 +28,27 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def backend_source_snapshot(root: Path = ROOT) -> dict[str, int]:
+    ignored = {'tests', '.venv', '.cache', 'tools', '__pycache__'}
+    snapshot: dict[str, int] = {}
+
+    def source_paths():
+        for directory, dirs, files in os.walk(root / 'backend'):
+            dirs[:] = [name for name in dirs if name not in ignored]
+            for name in files:
+                if name.endswith('.py'):
+                    yield Path(directory) / name
+        yield root / 'scripts' / 'tray_airdesk.py'
+
+    for path in source_paths():
+        try:
+            snapshot[path.relative_to(root).as_posix()] = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            # A source file may disappear while an editor is replacing it.
+            continue
+    return snapshot
+
+
 def configure_stdio(log_path: Path) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -154,7 +175,8 @@ def _install_tablet_app(icon=None, serial: str | None = None) -> None:
         LOG.warning('AirDesk App install failed: %s', status)
 
 
-def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool) -> int:
+def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool,
+              *, restarted: bool = False) -> tuple[int, bool]:
     import httpx
     import pystray
     import uvicorn
@@ -169,6 +191,8 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool) -> int:
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_config=None,
                                            timeout_graceful_shutdown=1))
     stopping = threading.Event()
+    restart_requested = threading.Event()
+    shutdown_lock = threading.Lock()
     actions_lock = threading.Lock()
     shutdown_deadline: float | None = None
     backend_loop: asyncio.AbstractEventLoop | None = None
@@ -266,10 +290,29 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool) -> int:
         except OSError:
             LOG.exception('Could not change Windows autostart setting')
 
+    def request_restart(icon, item=None) -> None:
+        with shutdown_lock:
+            if stopping.is_set():
+                return
+            restart_requested.set()
+            stopping.set()
+            state = getattr(app.state, 'airdesk', None)
+            if state is not None:
+                state.skip_shutdown_restore = True
+                # Carry runtime Eco toggles into the replacement process.
+                os.environ['AIRDESK_TABLET_ECO'] = '1' if state.tablet_eco_mode else '0'
+
+        def shutdown() -> None:
+            stop_server()
+            icon.stop()
+
+        start_worker(shutdown)
+
     def quit_tray(icon, item) -> None:
-        if stopping.is_set():
-            return
-        stopping.set()
+        with shutdown_lock:
+            if stopping.is_set():
+                return
+            stopping.set()
 
         def shutdown() -> None:
             stop_server()
@@ -305,13 +348,25 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool) -> int:
                 LOG.exception('Could not refresh AirDesk tray status')
             stopping.wait(2.5)
 
+    def watch_sources(icon) -> None:
+        baseline = backend_source_snapshot(ROOT)
+        while not stopping.wait(2.5):
+            if backend_source_snapshot(ROOT) != baseline:
+                if not stopping.wait(1.0):
+                    LOG.info('Backend source changed; hot-restarting AirDesk server...')
+                    request_restart(icon)
+                return
+
     def setup(icon) -> None:
         icon.visible = True
-        try:
-            icon.notify('AirDesk 已在右下角托盘运行，右键图标可切换省电、恢复平板或退出。', 'AirDesk 已启动')
-        except Exception:
-            pass
+        if not restarted:
+            try:
+                icon.notify('AirDesk 已在右下角托盘运行，右键图标可切换省电、恢复平板或退出。', 'AirDesk 已启动')
+            except Exception:
+                pass
         start_worker(poll_status, icon)
+        if not getattr(sys, 'frozen', False) and os.getenv('AIRDESK_AUTO_RELOAD', '1') != '0':
+            start_worker(watch_sources, icon)
         if not skip_adb:
             start_worker(asyncio.run, ensure_adb_installed())
         if open_browser:
@@ -342,6 +397,7 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool) -> int:
         item('开机自动启动', toggle_autostart, checked=lambda _: autostart_enabled()),
         menu.SEPARATOR,
         item('查看运行日志', lambda *_: start_worker(os.startfile, str(LOG_PATH))),
+        item('重启后端服务', request_restart),
         item('退出 AirDesk（自动恢复平板）', quit_tray),
     ))
     atexit.register(stop_server)
@@ -350,7 +406,7 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool) -> int:
         icon.run(setup=setup)
     finally:
         stop_server()
-    return int(server_failed)
+    return int(server_failed), restart_requested.is_set()
 
 
 def main() -> int:
@@ -361,6 +417,7 @@ def main() -> int:
     parser.add_argument('--open-browser', action='store_true', help='Open AirDesk in the PC browser')
     parser.add_argument('--skip-adb', action='store_true', help='Skip the automatic ADB installation check')
     parser.add_argument('--restore-tablet', action='store_true', help='Restore connected tablet eco settings and exit')
+    parser.add_argument('--restarted', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('--port must be between 1 and 65535')
@@ -384,13 +441,36 @@ def main() -> int:
                 webbrowser.open(f'http://127.0.0.1:{args.port}')
             return 0
         configure_stdio(LOG_PATH)
-        if args.no_eco:
+        if args.no_eco and not args.restarted:
             os.environ['AIRDESK_TABLET_ECO'] = '0'
         try:
-            return _run_tray(args.host, args.port, args.open_browser, args.skip_adb)
+            exit_code, restart_requested = _run_tray(
+                args.host, args.port, args.open_browser, args.skip_adb, restarted=args.restarted,
+            )
         except Exception:
             LOG.exception('Could not start the AirDesk tray')
             return 1
+
+    if restart_requested:
+        frozen = getattr(sys, 'frozen', False)
+        command = [sys.executable]
+        if not frozen:
+            command.append(str(Path(__file__).resolve()))
+        command.extend([
+            '--port', str(args.port), '--host', args.host,
+            *(['--no-eco'] if args.no_eco else []),
+            *(['--skip-adb'] if args.skip_adb else []), '--restarted',
+        ])
+        try:
+            subprocess.Popen(
+                command, close_fds=True,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0),
+                **({'env': {**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}} if frozen else {}),
+            )
+        except OSError:
+            LOG.exception('Could not relaunch the AirDesk tray')
+            return 1
+    return exit_code
 
 
 if __name__ == '__main__':

@@ -9,6 +9,7 @@ import type {
   AirDeskSnapshot,
   AudioOutputDevice,
   LyricLine,
+  TabletEcoOptions,
 } from '../types/airdesk';
 
 type DemoPreset = 'idle' | 'music' | 'ai_working' | 'ai_waiting' | 'ai_done';
@@ -78,6 +79,15 @@ export class StaticDemoEngine {
   private ack = new Set<string>();
   private alertSeq = 1;
   private ecoMode = false;
+  private ecoOptions: TabletEcoOptions = {
+    wifi: true,
+    bluetooth: true,
+    refresh60hz: true,
+    dnd: true,
+    backgroundSync: true,
+  };
+  private songsPlayed = 14;
+  private focusMinutes = 50;
 
   private currentPositionMs(now: number): number {
     if (!this.playing) return this.positionMs;
@@ -309,6 +319,20 @@ export class StaticDemoEngine {
         tabletEcoMode: this.ecoMode,
         tabletEcoApplied: this.ecoMode,
         tabletEcoSummary: this.ecoMode ? ['纯前端省电样式演示'] : [],
+        tabletEcoOptions: { ...this.ecoOptions },
+      },
+      daily: {
+        date: new Date(now).toISOString().slice(0, 10),
+        songsPlayed: this.songsPlayed,
+        listeningMinutes: Math.max(12, Math.round(this.songsPlayed * 3.4)),
+        topTrack: {
+          title: TRACKS[0].title,
+          artist: TRACKS[0].artist,
+          count: 4,
+        },
+        aiCompleted: 7,
+        aiByProvider: { antigravity: 3, codex: 2, claude: 2 },
+        focusMinutes: this.focusMinutes,
       },
     };
   }
@@ -333,12 +357,14 @@ export class StaticDemoEngine {
         return true;
       case 'media_next':
         this.trackIdx = (this.trackIdx + 1) % TRACKS.length;
+        this.songsPlayed += 1;
         this.positionMs = 1200;
         this.anchorAt = now;
         this.playing = true;
         return true;
       case 'media_prev':
         this.trackIdx = (this.trackIdx - 1 + TRACKS.length) % TRACKS.length;
+        this.songsPlayed += 1;
         this.positionMs = 1200;
         this.anchorAt = now;
         this.playing = true;
@@ -369,6 +395,12 @@ export class StaticDemoEngine {
         return true;
       case 'tablet_eco_mode':
         this.ecoMode = Boolean(cmd.enabled);
+        return true;
+      case 'tablet_eco_options':
+        this.ecoOptions = { ...this.ecoOptions, ...cmd.ecoOptions };
+        return true;
+      case 'pomodoro_completed':
+        this.focusMinutes += Math.max(1, Math.round(cmd.minutes));
         return true;
       default:
         return false;

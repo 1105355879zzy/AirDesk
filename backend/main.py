@@ -27,8 +27,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from backend.collectors.ai_monitor import AiMonitor
+from backend.collectors.daily_stats import DailyStatsCollector
 from backend.collectors.lyrics_provider import LyricsProvider, Result
-from backend.collectors.media_collector import MediaCollector
+from backend.collectors.media_collector import SETTINGS_PATH as DEFAULT_SETTINGS_PATH, MediaCollector
 from backend.collectors.netease_probe import upcoming_track_metas
 from backend.collectors.system_collector import SystemCollector
 from backend.collectors.weather_collector import WeatherCollector
@@ -188,12 +189,19 @@ class AirDesk:
         self.dist = dist
         self.build_id = _read_build_id(dist)
         self.media = MediaCollector(client=client, on_update=self._on_media_asset_ready)
+        settings_path = self.media._settings_path
+        self.daily_stats = DailyStatsCollector(
+            None if settings_path == DEFAULT_SETTINGS_PATH else settings_path.with_name('daily_stats.json')
+        )
         self.system = SystemCollector()
         self.weather_collector = WeatherCollector(client)
         self.weather = WeatherState()
         self.ai = AiMonitor()
         self.usb = UsbManager(port)
+        self._last_usb_wall = time.time()
+        self._last_usb_mono = time.monotonic()
         self.tablet_power = TabletPowerManager(adb_runner=self.usb._adb)
+        self.skip_shutdown_restore: bool = False
         self.tablet_eco_mode = os.getenv('AIRDESK_TABLET_ECO', '1').strip().lower() not in {'0', 'false', 'off', 'no'}
         self.tablet_eco_options: TabletEcoOptions = self._load_eco_options()
         self.tablet_eco_applied = False
@@ -239,6 +247,7 @@ class AirDesk:
                                ai=self.demo.ai() if demo else self.ai.snapshot(),
                                system=self.demo.system() if demo else self.metrics,
                                weather=self.demo.weather() if demo else self.weather,
+                               daily=self.demo.daily_summary() if demo else self.daily_stats.summary(),
                                meta=ConnectionMeta(server_time_ms=now, port=self.port, demo_mode=demo,
                                                    usb_connected=self.usb_connected, device_model=self.device_model,
                                                    tablet_eco_mode=self.tablet_eco_mode,
@@ -352,9 +361,11 @@ class AirDesk:
             'lyrics_status': self._lyric_result[0], 'lyrics': self._lyric_result[1],
             'audio_outputs': self.media.audio_outputs, 'active_audio_output_id': self.media.active_audio_output_id,
         })
+        daily_changed = not self.demo.enabled and self.daily_stats.record_media(self.live_media)
         # Push immediately on playback changes, lyric or cover arrival, or a manual seek.
         if (
             changed
+            or daily_changed
             or prev.is_playing != self.live_media.is_playing
             or prev.is_available != self.live_media.is_available
             or prev.source_app != state.source_app
@@ -381,7 +392,8 @@ class AirDesk:
     async def poll_ai(self) -> None:
         before = self.ai.snapshot()
         await self.ai.scan()
-        if self.ai.snapshot() != before:
+        snapshot = self.ai.snapshot()
+        if self.daily_stats.record_ai(snapshot) or snapshot != before:
             self.publish()
 
     def _clear_tablet_eco(self) -> None:
@@ -407,6 +419,10 @@ class AirDesk:
             LOG.exception('Could not sync tablet eco settings for %s', serial)
 
     async def poll_usb(self) -> None:
+        wall, mono = time.time(), time.monotonic()
+        wall_drift = abs((wall - self._last_usb_wall) - (mono - self._last_usb_mono))
+        self._last_usb_wall, self._last_usb_mono = wall, mono
+
         build_id = _read_build_id(self.dist)
         if build_id != self.build_id:
             self.build_id = build_id
@@ -417,7 +433,10 @@ class AirDesk:
 
         async with self._eco_lock:
             before = metadata()
-            connected, model = await self.usb.check()
+            if wall_drift > 15.0:
+                connected, model = await self.usb.check(force_verify=True)
+            else:
+                connected, model = await self.usb.check()
             self.usb_connected, self.device_model = connected, model
             serial, executable = self.usb.last_serial, self.usb.last_executable
             try:
@@ -460,8 +479,16 @@ class AirDesk:
                     await self._sync_tablet_eco(self.usb.last_executable, self.usb.last_serial, force=True)
                 self.publish()
             return True, 'updated'
+        if action == 'pomodoro_completed':
+            if command.minutes is None:
+                return False, 'minutes_required'
+            self.daily_stats.record_focus(command.minutes)
+            self.publish()
+            return True, 'recorded'
         if action == 'demo_mode':
             self.demo.configure(command.enabled, command.preset)
+            if self.demo.enabled:
+                self.daily_stats.break_media()
             applied = True
         elif (action == 'media_volume' and command.volume is None
               or action == 'ai_acknowledge' and not command.task_id
@@ -500,6 +527,8 @@ class AirDesk:
         return applied, status or ('applied' if applied else 'failed')
 
     async def close(self) -> None:
+        self.daily_stats.flush()
+
         async def restore_tablet() -> None:
             async with self._eco_lock:
                 executable = self.usb.last_executable
@@ -507,10 +536,11 @@ class AirDesk:
                 if executable and serial:
                     await self.tablet_power.restore(executable, serial)
 
-        try:
-            await asyncio.wait_for(restore_tablet(), timeout=6.0)
-        except Exception:
-            LOG.exception('Could not restore tablet settings on shutdown; backup retained for recovery')
+        if not self.skip_shutdown_restore:
+            try:
+                await asyncio.wait_for(restore_tablet(), timeout=6.0)
+            except Exception:
+                LOG.exception('Could not restore tablet settings on shutdown; backup retained for recovery')
 
         jobs = [self._lyric_job, self._lyric_queue_job, *self._lyric_prefetch_jobs.values()]
         pending = [job for job in jobs if job is not None]
@@ -589,6 +619,8 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
 
     @app.post('/api/control', dependencies=[Depends(_require_lan_pin)])
     async def control(command: AirDeskCommand, request: Request):
+        if command.type == 'pomodoro_completed' and command.minutes is None:
+            raise HTTPException(422, 'minutes is required for pomodoro_completed')
         if command.type == 'tablet_eco_mode' and command.enabled is None:
             raise HTTPException(422, 'enabled is required for tablet_eco_mode')
         if command.type == 'tablet_eco_options' and command.eco_options is None:

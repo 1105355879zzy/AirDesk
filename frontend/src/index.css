@@ -413,8 +413,8 @@
   }
 }
 
-/* Phone-only layouts: neither query matches the MatePad in either orientation. */
-@media (max-width: 539px) and (orientation: portrait) {
+/* Two-row QuickBar on narrow portrait viewports where 4 view tabs + 7 actions cannot fit in one row (MatePad portrait is >= 613px). */
+@media (max-width: 599px) and (orientation: portrait) {
   .ad-quickbar {
     display: grid;
     width: min(calc(100vw - 20px), 360px);
@@ -424,11 +424,13 @@
   }
 
   .ad-quickbar-connection {
-    grid-column: span 2;
+    grid-column: span 1;
+    padding-inline: 4px;
+    gap: 4px;
   }
 
   .ad-quickbar-views {
-    grid-column: span 5;
+    grid-column: span 6;
   }
 
   .ad-quickbar-divider,
@@ -440,6 +442,10 @@
     width: 100%;
     padding-inline: 0;
   }
+}
+
+/* Phone-only layouts: neither query matches the MatePad in either orientation. */
+@media (max-width: 539px) and (orientation: portrait) {
 
   .ad-music-shell {
     padding: max(68px, calc(env(safe-area-inset-top) + 56px)) 16px

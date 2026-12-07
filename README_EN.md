@@ -97,8 +97,8 @@ Double-click **`start_airdesk.bat`** — first launch automatically creates `bac
 
 - **Fluid Lyrics & Cover Gestures**: Reads Windows global SMTC (Spotify, Apple Music, NetEase Cloud Music, QQ Music, browsers). Features frameless `30px` rounded covers, 10s tidal ambient glow, **1.4s 400-shard diagonal wind dispersal**, pre-lit synced lyrics, plus **swipe left/right to skip, double-tap to like, single-tap play/pause**, and Pure Focus mode.
 - **AI Coding Dynamic Island**: Zero-config local read-only monitoring for **Antigravity**, **Codex**, and **Claude Code** (auto-stacked carousel when multiple agents run). Expands to a 4-stage phase track & recent activity trail; triggers **amber edge breathing glow when waiting for your input** and an **emerald light result card** (modified files + duration + 1-click archive) on completion.
-- **Practical Desk Touches**: **1-click Headphones ⇄ Speaker switcher** tucked inside the floating volume capsule (native Windows COM `IPolicyConfig`, zero external deps); 3-state CPU/GPU/VRAM/Temp badge (`always / high-load auto / hidden`); StandBy big clock with PC-cached weather (zero tablet internet needed) & night dim; graceful 5-second fallback to local clock on disconnect.
-- **66 KB Native Fullscreen Shell & Safe USB Eco Mode**: Zero-dependency `AirDesk.apk` (immersive fullscreen, physical `FLAG_KEEP_SCREEN_ON`, 4-way gravity auto-rotation); binds to your dedicated tablet serial (never touches your phone plugged in alongside) and restores Wi-Fi/Bluetooth/DND/refresh rate item-by-item on exit or via `restore_tablet.bat`.
+- **Practical Desk Touches**: **1-click Headphones ⇄ Speaker switcher** tucked inside the floating volume capsule (native Windows COM `IPolicyConfig`, zero external deps); 3-state CPU/GPU/VRAM/Temp badge (`always / high-load auto / hidden`); StandBy big clock with PC-cached weather, circadian ambient glow (day / dusk / night), **local-only Daily Footprint quiet card** (songs, top loop, AI completions, focus minutes + 1-tap `1080×1350` PNG share export), and graceful 5-second fallback to local clock on disconnect.
+- **66 KB Native Fullscreen Shell & Selectable USB Eco Mode**: Zero-dependency `AirDesk.apk` (immersive fullscreen, physical `FLAG_KEEP_SCREEN_ON`, 4-way gravity auto-rotation); binds to your dedicated tablet serial, lets you toggle 5 individual Eco switches (Wi-Fi / Bluetooth / 60Hz / DND / Background Sync) with instant per-item hot-restore, and self-heals USB / WebSocket links after PC sleep/wake.
 
 ---
 
@@ -123,6 +123,17 @@ Double-click **`start_airdesk.bat`** — first launch automatically creates `bac
   - Permissions: **Only `android.permission.INTERNET`** (`allowBackup="false"`). Full Java source & Gradle-free build script in [`android-shell/`](android-shell/).
 - **NetEase Read-Only Probe (`netease_probe.py`)**: Strictly read-only lookup of the current song ID/position to fetch 800×800 covers & bilingual lyrics — zero memory writes, zero credential access, zero data exfiltration.
 - **LAN 4-Digit PIN Rate Limiting**: Localhost & USB `adb reverse` are always passwordless; non-loopback LAN clients require the 4-digit PIN with **5-failure 60-second lockout** (`HTTP 429` / `WS 4429`) and strict WebSocket `Origin` validation.
+
+---
+
+## 🧭 Design Boundaries (Non-Goals) & Verified Devices
+
+To preserve AirDesk's quiet, weightless desk-companion feel, the following are **explicitly out of scope**:
+- **No chat / email / OS notification mirroring**: A calm companion screen should never become a noisy alert feed.
+- **No generic widget marketplace or drag-and-drop dashboard**: One carefully crafted layout beats a cluttered patchwork.
+- **No video-stream screen mirroring / virtual display drivers**: Dedicated streaming tools already exist; AirDesk stays cool and crisp via native client-side rendering.
+
+> **Verified Devices**: Primary-tuned on **Huawei MatePad Air 11.5" (2023 / HarmonyOS 4.2)**. Tested another tablet or phone? Submit a quick report via the [Device Compatibility template](.github/ISSUE_TEMPLATE/device_compatibility.md) to help grow the verified list!
 
 ---
 

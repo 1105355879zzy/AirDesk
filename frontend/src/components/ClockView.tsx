@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Cloud, CloudFog, CloudLightning, CloudRain, CloudSnow, CloudSun, Sun } from 'lucide-react';
-import type { MediaState, WeatherCondition, WeatherState } from '../types/airdesk';
+import { hasDailyActivity } from './DailyFootprintCard';
+import type { DailySummary, MediaState, WeatherCondition, WeatherState } from '../types/airdesk';
 
 interface ClockViewProps {
   media: MediaState;
   weather?: WeatherState | null;
+  daily?: DailySummary | null;
+  onOpenDaily?: () => void;
   /** Show the "正在播放" pill (used when user locked clock mode while music is playing). */
   showNowPlaying: boolean;
   onOpenMusic: () => void;
@@ -39,7 +42,7 @@ function useClock(): Date {
   return now;
 }
 
-export default function ClockView({ media, weather, showNowPlaying, onOpenMusic }: ClockViewProps) {
+export default function ClockView({ media, weather, daily, onOpenDaily, showNowPlaying, onOpenMusic }: ClockViewProps) {
   const now = useClock();
   const WeatherIcon = weather ? WEATHER_ICONS[weather.condition] : Sun;
   const hh = String(now.getHours()).padStart(2, '0');
@@ -77,6 +80,21 @@ export default function ClockView({ media, weather, showNowPlaying, onOpenMusic 
             </span>
           )}
         </div>
+
+        {onOpenDaily && daily && hasDailyActivity(daily) && (
+          <button
+            type="button"
+            onClick={onOpenDaily}
+            className="mt-3.5 rounded-full px-3 py-1 text-[12px] tracking-[0.06em] text-white/38 transition-colors hover:bg-white/[0.05] hover:text-white/75"
+          >
+            {[
+              '今日',
+              daily.songsPlayed > 0 && `${daily.songsPlayed} 首歌`,
+              daily.aiCompleted > 0 && `${daily.aiCompleted} 次 AI 完工`,
+              daily.focusMinutes > 0 && `专注 ${daily.focusMinutes} 分钟`,
+            ].filter(Boolean).join(' · ')}
+          </button>
+        )}
 
         {/* Now playing pill */}
         <div

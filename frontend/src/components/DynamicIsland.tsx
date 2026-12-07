@@ -8,6 +8,7 @@ interface DynamicIslandProps {
   tasks: AiTaskState[];
   connected: boolean;
   pomodoro: UsePomodoroResult;
+  suppressStandalonePomo?: boolean;
   sendCommand: (cmd: AirDeskCommand) => void;
 }
 
@@ -407,7 +408,7 @@ function stepText(task: AiTaskState): string | null {
   return null;
 }
 
-export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, sendCommand }: DynamicIslandProps) {
+export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, suppressStandalonePomo = false, sendCommand }: DynamicIslandProps) {
   const [expanded, setExpanded] = useState(false);
   const [cycleIndex, setCycleIndex] = useState(0);
   const [dismissed, setDismissed] = useState<Record<string, number>>({});
@@ -448,7 +449,8 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
 
   const aiActive = displayedTask != null && displayedTask.status !== 'idle';
   const pomoActive = pomodoro.status !== 'idle';
-  const isActive = aiActive || pomoActive;
+  const showStandalonePomo = !aiActive && pomoActive && !suppressStandalonePomo;
+  const isActive = aiActive || showStandalonePomo;
   const hasLiveTimer = visibleTasks.some(
     (t) => t.status === 'working' || t.status === 'thinking' || t.status === 'waiting_user'
   );
@@ -517,9 +519,11 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
   const activeStep = displayedTask?.status === 'working'
     ? displayedTask.steps?.find((step) => step.status === 'in_progress')
     : undefined;
-  const pomoText = formatElapsed(pomodoro.remainingMs);
-  const pomoProgress =
-    pomodoro.totalMs > 0
+  const isStopwatch = pomodoro.mode === 'stopwatch';
+  const pomoText = formatElapsed(isStopwatch ? pomodoro.elapsedMs : pomodoro.remainingMs);
+  const pomoProgress = isStopwatch
+    ? ((pomodoro.elapsedMs % (25 * 60_000)) / (25 * 60_000)) * 100
+    : pomodoro.totalMs > 0
       ? Math.max(0, Math.min(100, ((pomodoro.totalMs - pomodoro.remainingMs) / pomodoro.totalMs) * 100))
       : 100;
 
@@ -676,17 +680,21 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
           )}
 
           {/* Standalone Pomodoro capsule when AI is idle */}
-          {!aiActive && pomoActive && (
+          {showStandalonePomo && (
             <span className="ad-rise absolute inset-0 flex flex-col justify-center px-4">
               <span className="flex items-center gap-2.5">
                 <span className="flex h-5 w-5 items-center justify-center">
                   <Timer className="h-4 w-4 text-[#c4b5fd]" strokeWidth={1.9} />
                 </span>
                 <span className="rounded-full bg-[#a78bfa]/15 px-2 py-[2px] text-[11px] font-medium text-[#ddd6fe]">
-                  {pomodoro.status === 'finished' ? '倒计时结束' : pomodoro.status === 'paused' ? '已暂停' : pomodoro.label}
+                  {pomodoro.status === 'finished' ? '计时结束' : pomodoro.status === 'paused' ? '已暂停' : pomodoro.label}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-left text-[13px] text-white/75">
-                  {pomodoro.status === 'finished' ? `${pomodoro.label}已完成` : '保持节奏'}
+                  {pomodoro.status === 'finished'
+                    ? `${pomodoro.label}已完成`
+                    : isStopwatch
+                      ? '正向计时'
+                      : '专注沉淀'}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5 font-mono text-[13.5px] font-medium tabular-nums text-white/90">
                   {pomoText}
@@ -721,7 +729,7 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
                   <div className="flex items-center gap-2.5">
                     <Timer className="h-4 w-4 text-[#c4b5fd]" strokeWidth={1.9} />
                     <span className="text-[13px] font-medium text-[#ddd6fe]">
-                      {pomodoro.label} · {pomodoro.status === 'finished' ? '已完成' : pomodoro.status === 'paused' ? '已暂停' : '计时中'}
+                      {pomodoro.label} · {pomodoro.status === 'finished' ? '已完成' : pomodoro.status === 'paused' ? '已暂停' : isStopwatch ? '正向计时' : '倒计时'}
                     </span>
                   </div>
                   <span className="font-mono text-[18px] font-medium tabular-nums text-white">{pomoText}</span>
@@ -759,12 +767,13 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
                   <button
                     type="button"
                     onClick={() => {
-                      pomodoro.reset();
+                      if (isStopwatch) pomodoro.finishSession();
+                      else pomodoro.reset();
                       if (!aiActive) setExpanded(false);
                     }}
                     className="flex h-9 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12px] text-white/65 hover:bg-white/[0.1] hover:text-white"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" /> 结束
+                    <RotateCcw className="h-3.5 w-3.5" /> {isStopwatch ? '收存结束' : '结束'}
                   </button>
                 </div>
               </div>

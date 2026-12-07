@@ -153,12 +153,29 @@ class AiStateEnvelope(CamelModel):
     tasks: list[AiTaskState] = Field(default_factory=list)
 
 
+class DailyTopTrack(CamelModel):
+    title: str
+    artist: str = ""
+    count: int = 1
+
+
+class DailySummary(CamelModel):
+    date: str
+    songs_played: int = 0
+    listening_minutes: int = 0
+    top_track: Optional[DailyTopTrack] = None
+    ai_completed: int = 0
+    ai_by_provider: dict[str, int] = Field(default_factory=dict)
+    focus_minutes: int = 0
+
+
 class AirDeskSnapshot(CamelModel):
     media: MediaState
     ai: AiStateEnvelope
     system: SystemMetrics
     weather: Optional[WeatherState] = None
     meta: ConnectionMeta
+    daily: Optional[DailySummary] = None
 
 
 class AirDeskCommand(CamelModel):
@@ -175,8 +192,10 @@ class AirDeskCommand(CamelModel):
         "demo_mode",
         "tablet_eco_mode",
         "tablet_eco_options",
+        "pomodoro_completed",
     ]
     volume: Optional[int] = None
+    minutes: Optional[int] = Field(default=None, ge=1, le=240)
     source: Optional[str] = None
     device_id: str | None = None
     task_id: Optional[str] = None

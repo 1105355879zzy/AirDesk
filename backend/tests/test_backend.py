@@ -22,6 +22,7 @@ from backend.collectors import media_collector, netease_probe
 from backend.collectors.ai_monitor import (
     COMPLETED_DISPLAY_MS, AiMonitor, _concise_summary, _extract_clean_topic, parse_antigravity_event, parse_codex_event,
 )
+from backend.collectors.daily_stats import DailyStatsCollector
 from backend.collectors.lyrics_provider import LyricsProvider, parse_lrc
 from backend.collectors.media_collector import MAX_HD_COVER_BYTES, MediaCollector
 from backend.collectors.netease_probe import (
@@ -30,9 +31,87 @@ from backend.collectors.netease_probe import (
 from backend.collectors.system_collector import SystemCollector
 from backend.collectors.weather_collector import WeatherCollector
 from backend.main import AirDesk, create_app, get_or_create_lan_pin, is_loopback_host
-from backend.schemas import AiEventInput, LyricLine, MediaState, SystemMetrics, TabletEcoOptions, WeatherState
+from backend.schemas import (
+    AiEventInput, AiStateEnvelope, AiTaskState, DailySummary, DailyTopTrack, LyricLine,
+    MediaState, SystemMetrics, TabletEcoOptions, WeatherState,
+)
 from backend.tablet_power import TabletPowerManager, restore_connected_sync
 from backend.usb_manager import UsbManager, parse_devices
+
+
+@pytest.fixture(autouse=True)
+def isolated_default_daily_stats(monkeypatch, tmp_path):
+    monkeypatch.setattr('backend.collectors.daily_stats.DAILY_STATS_PATH', tmp_path / 'default_daily_stats.json')
+
+
+def test_daily_stats_counts_dwell_and_caps_sleep_delta(tmp_path):
+    path = tmp_path / 'daily_stats.json'
+    date_fn = lambda: '2026-04-10'
+    stats = DailyStatsCollector(path, date_fn)
+    playing = MediaState(is_available=True, is_playing=True, title='Skip')
+    for now in range(25):
+        assert not stats.record_media(playing, now)
+    assert not path.exists()
+    assert stats.summary().songs_played == 0
+
+    playing = playing.model_copy(update={'title': ' Paper Satellites ', 'artist': ' Northbound Signals '})
+    for now in range(25, 50):
+        assert not stats.record_media(playing, now)
+    assert stats.record_media(playing, 50)  # Exactly 25 seconds on this track.
+    assert stats.summary().top_track == DailyTopTrack(title='Paper Satellites', artist='Northbound Signals')
+    assert DailyStatsCollector(path, date_fn).summary().songs_played == 1  # Saved immediately.
+
+    assert not stats.record_media(playing, 1000)  # A long gap adds only three seconds.
+    assert stats.summary().listening_minutes == 0
+    for now in (1003, 1006):
+        assert not stats.record_media(playing, now)
+    assert stats.record_media(playing, 1007)
+    assert DailyStatsCollector(path, date_fn).summary().listening_minutes == 1  # Periodic save.
+
+    assert not stats.record_media(MediaState(), 1008)
+    for now in range(2000, 2026):
+        assert not stats.record_media(playing, now)
+    assert stats.summary().songs_played == 1  # Pausing does not re-count the same play.
+    assert stats.summary().listening_minutes == 1
+    stats.flush()
+    assert json.loads(path.read_text(encoding='utf-8'))['listening_seconds'] == 85
+
+
+def test_daily_stats_deduplicates_ai_and_rolls_over(tmp_path):
+    path = tmp_path / 'daily_stats.json'
+    today = '2026-04-10'
+    date_fn = lambda: today
+    stats = DailyStatsCollector(path, date_fn)
+    completed = AiTaskState(id='task1', provider='codex', label='Codex', status='completed',
+                            summary='', started_at=10, updated_at=20)
+    working = completed.model_copy(update={'id': 'task2', 'status': 'working'})
+    envelope = AiStateEnvelope(tasks=[completed, working, completed])
+    assert stats.record_ai(envelope)
+    assert not stats.record_ai(envelope)
+    assert stats.summary().ai_by_provider == {'codex': 1}
+    stats.record_focus(300)
+    stats.record_focus(0)
+    playing = MediaState(is_available=True, is_playing=True, title='Paper Satellites')
+    for now in range(86):
+        stats.record_media(playing, now)
+
+    restarted = DailyStatsCollector(path, date_fn)
+    envelope.tasks[0] = completed.model_copy(update={'updated_at': 30})
+    assert not restarted.record_ai(envelope)
+    assert restarted.summary() == DailySummary(
+        date=today, songs_played=1, listening_minutes=1, top_track=DailyTopTrack(title='Paper Satellites'),
+        ai_completed=1, ai_by_provider={'codex': 1}, focus_minutes=241,
+    )
+
+    today = '2026-04-11'
+    assert stats.summary() == DailySummary(date=today)  # Includes resetting the active play.
+    assert not stats.record_media(playing, 86)
+    assert not stats.record_ai(envelope)
+    new_run = completed.model_copy(update={'started_at': 40, 'updated_at': 50})
+    assert stats.record_ai(AiStateEnvelope(tasks=[new_run]))
+    assert DailyStatsCollector(path, date_fn).summary() == DailySummary(
+        date=today, ai_completed=1, ai_by_provider={'codex': 1},
+    )
 
 
 def test_lrc_sort_offsets_fraction_translation_and_plain():
@@ -329,6 +408,32 @@ def test_usb_mapping(monkeypatch, tmp_path):
     assert calls[-1] == ('-s', '123', 'reverse', 'tcp:18721', 'tcp:18721')
 
 
+@pytest.mark.parametrize('reverse_result', ['', None])
+def test_usb_force_verify_ignores_listed_mapping(monkeypatch, tmp_path, reverse_result):
+    monkeypatch.delenv('AIRDESK_DEVICE_SERIAL', raising=False)
+    monkeypatch.setattr('backend.usb_manager.locate_adb', lambda _: tmp_path / 'adb.exe')
+    manager = UsbManager(18721, tmp_path)
+    calls = []
+    mapping = ('-s', '123', 'reverse', 'tcp:18721', 'tcp:18721')
+
+    async def adb(_, *args):
+        calls.append(args)
+        if args == ('devices', '-l'):
+            return '123 device model:Pixel_8'
+        if args == ('-s', '123', 'reverse', '--list'):
+            return '123 tcp:18721 tcp:18721'
+        assert args == mapping
+        return reverse_result
+
+    monkeypatch.setattr(manager, '_adb', adb)
+    assert asyncio.run(manager.check()) == (True, 'Pixel 8')
+    assert mapping not in calls
+    assert asyncio.run(manager.check(force_verify=True)) == (
+        (True, 'Pixel 8') if reverse_result is not None else (False, None)
+    )
+    assert calls.count(mapping) == 1
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     async def empty_media(self):
@@ -343,7 +448,7 @@ def client(monkeypatch, tmp_path):
     async def empty_weather(self):
         return WeatherState()
 
-    async def no_usb(self):
+    async def no_usb(self, force_verify=False):
         return False, None
 
     monkeypatch.setattr('backend.collectors.media_collector.SETTINGS_PATH', tmp_path / 'settings.json')
@@ -370,7 +475,7 @@ def client(monkeypatch, tmp_path):
 def test_snapshot_camel_case_and_spa(client):
     assert client.get('/api/health').json() == {'ok': True}
     snapshot = client.get('/api/snapshot').json()
-    assert set(snapshot) == {'media', 'ai', 'system', 'weather', 'meta'}
+    assert set(snapshot) == {'media', 'ai', 'system', 'weather', 'meta', 'daily'}
     assert snapshot['weather']['available'] is False and 'updatedAt' in snapshot['weather']
     assert 'positionUpdatedAt' in snapshot['media'] and 'position_updated_at' not in snapshot['media']
     assert 'gpuAvailable' in snapshot['system'] and 'activeTask' in snapshot['ai']
@@ -378,6 +483,49 @@ def test_snapshot_camel_case_and_spa(client):
     assert 'AirDesk test SPA' in client.get('/settings').text
     for path in ('/api/missing', '/ws', '/assets/missing.js'):
         assert client.get(path).status_code == 404
+
+
+def test_pomodoro_control_updates_live_daily_and_demo_has_sample(client, tmp_path):
+    control = {'type': 'pomodoro_completed'}
+    assert client.post('/api/control', json=control).status_code == 422
+    assert client.post('/api/control', json={**control, 'minutes': 241}).status_code == 422
+    assert client.post('/api/control', json={**control, 'minutes': 25}).json() == {
+        'ok': True, 'status': 'recorded',
+    }
+    live = client.get('/api/snapshot').json()['daily']
+    assert live['focusMinutes'] == 25
+    assert (tmp_path / 'daily_stats.json').exists()
+
+    assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': 'ai_done'}).json()['ok']
+    assert client.get('/api/snapshot').json()['daily'] == {
+        'date': live['date'], 'focusMinutes': 50, 'songsPlayed': 14, 'listeningMinutes': 52,
+        'topTrack': {'title': 'Paper Satellites', 'artist': 'Northbound Signals', 'count': 4},
+        'aiCompleted': 6, 'aiByProvider': {'antigravity': 3, 'codex': 2, 'claude': 1},
+    }
+    assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': False}).json()['ok']
+    assert client.get('/api/snapshot').json()['daily'] == live
+
+
+def test_poll_usb_forces_verify_on_clock_drift(monkeypatch, tmp_path):
+    async def run():
+        state = AirDesk(18721, LyricsProvider(None), dist=tmp_path)
+        calls = []
+
+        async def check(force_verify=False):
+            calls.append(force_verify)
+            return False, None
+
+        monkeypatch.setattr(state.usb, 'check', check)
+        try:
+            await state.poll_usb()
+            state._last_usb_wall -= 30
+            await state.poll_usb()
+            await state.poll_usb()
+            assert calls == [False, True, False]
+        finally:
+            await state.close()
+
+    asyncio.run(run())
 
 
 def test_build_id_updates_and_publishes_on_dist_change(client):
@@ -412,6 +560,61 @@ def test_build_id_updates_and_publishes_on_dist_change(client):
 
     client.portal.call(verify)
     assert snapshot() == ''
+
+
+def test_backend_source_snapshot_detects_source_changes(tmp_path):
+    from scripts.tray_airdesk import backend_source_snapshot
+
+    def write(relative_path):
+        path = tmp_path / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('# source', encoding='utf-8')
+        return path
+
+    source = write('backend/collectors/example.py')
+    tray = write('scripts/tray_airdesk.py')
+    for directory in ('tests', '__pycache__', '.venv', '.cache', 'tools'):
+        write(f'backend/{directory}/ignored.py')
+    write('backend/collectors/__pycache__/ignored.py')
+    write('backend/ignored.txt')
+    write('scripts/other.py')
+    baseline = backend_source_snapshot(tmp_path)
+    assert baseline == {
+        'backend/collectors/example.py': source.stat().st_mtime_ns,
+        'scripts/tray_airdesk.py': tray.stat().st_mtime_ns,
+    }
+
+    os.utime(source, ns=(source.stat().st_atime_ns, source.stat().st_mtime_ns + 2_000_000_000))
+    assert backend_source_snapshot(tmp_path) == {**baseline, 'backend/collectors/example.py': source.stat().st_mtime_ns}
+    assert source.stat().st_mtime_ns != baseline['backend/collectors/example.py']
+    source.unlink()
+    assert backend_source_snapshot(tmp_path) == {'scripts/tray_airdesk.py': tray.stat().st_mtime_ns}
+
+
+@pytest.mark.parametrize('skip_restore', [False, True])
+def test_airdesk_close_tablet_restore(monkeypatch, skip_restore):
+    from unittest.mock import AsyncMock, Mock
+
+    state = AirDesk(18721, LyricsProvider(None))
+    assert state.skip_shutdown_restore is False
+    state.skip_shutdown_restore = skip_restore
+    state.usb.last_executable = Path('adb.exe')
+    state.usb.last_serial = 'test-tablet'
+    restore = AsyncMock()
+    flush = Mock()
+    close_media = AsyncMock()
+    monkeypatch.setattr(state.tablet_power, 'restore', restore)
+    monkeypatch.setattr(state.daily_stats, 'flush', flush)
+    monkeypatch.setattr(state.media, 'close', close_media)
+
+    asyncio.run(state.close())
+
+    if skip_restore:
+        restore.assert_not_awaited()
+    else:
+        restore.assert_awaited_once_with(state.usb.last_executable, state.usb.last_serial)
+    flush.assert_called_once_with()
+    close_media.assert_awaited_once_with()
 
 
 def test_tray_helpers_icon_stdio_and_autostart(tmp_path, monkeypatch):
@@ -2244,3 +2447,46 @@ def test_codex_desktop_exec_web_search_js_and_commentary(tmp_path):
         ]
 
     asyncio.run(run())
+
+
+
+def test_auto_media_selection_prioritizes_music_and_prevents_browser_hijack():
+    class FakeSession:
+        def __init__(self, app: str, status: int):
+            self.source_app_user_model_id = app
+            self._status = status
+
+        def get_playback_info(self):
+            return SimpleNamespace(playback_status=self._status)
+
+    PLAYING, PAUSED = 4, 5
+    edge_playing = FakeSession('msedge.exe', PLAYING)
+    netease_playing = FakeSession('cloudmusic.exe', PLAYING)
+    netease_paused = FakeSession('cloudmusic.exe', PAUSED)
+    spotify_playing = FakeSession('Spotify.exe', PLAYING)
+
+    # 1. Even if Windows reports Edge as current_session first, a playing music app beats a browser tab.
+    picked = MediaCollector._select_session([edge_playing, netease_playing], PLAYING, 'auto')
+    assert picked is netease_playing
+
+    # 2. Within the 3.5s track-skip grace window, a buffering/paused music app is shielded from a playing browser.
+    picked = MediaCollector._select_session(
+        [edge_playing, netease_paused], PLAYING, 'auto', sticky_source='cloudmusic.exe', sticky_grace=True
+    )
+    assert picked is netease_paused
+
+    # 3. Once past the grace window, a paused music app cleanly hands over to a playing browser.
+    picked = MediaCollector._select_session(
+        [edge_playing, netease_paused], PLAYING, 'auto', sticky_source='cloudmusic.exe', sticky_grace=False
+    )
+    assert picked is edge_playing
+
+    # 4. Same-tier stickiness: if NetEase is already playing, starting Spotify doesn't hijack it.
+    picked = MediaCollector._select_session(
+        [spotify_playing, netease_playing], PLAYING, 'auto', sticky_source='cloudmusic.exe', sticky_grace=True
+    )
+    assert picked is netease_playing
+
+    # 5. Manual source lock always overrides auto tiering.
+    picked = MediaCollector._select_session([netease_playing, edge_playing], PLAYING, 'msedge.exe')
+    assert picked is edge_playing

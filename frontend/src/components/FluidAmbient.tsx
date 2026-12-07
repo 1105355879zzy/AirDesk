@@ -13,6 +13,19 @@ interface FluidAmbientProps {
   ecoMode?: boolean;
 }
 
+function getCircadianPhase(date = new Date()): 'day' | 'dusk' | 'night' {
+  const minutes = date.getHours() * 60 + date.getMinutes();
+  if (minutes >= 8 * 60 && minutes < 17 * 60 + 30) return 'day';
+  if (minutes >= 17 * 60 + 30 && minutes < 20 * 60 + 30) return 'dusk';
+  return 'night';
+}
+
+const CIRCADIAN_FILTER = {
+  day: 'brightness(1.08) saturate(1.05)',
+  dusk: 'brightness(1.02) saturate(1.04)',
+  night: 'brightness(0.96)',
+};
+
 /** Serene midnight-indigo / slate / warm-dusk fallback. */
 const FALLBACK: readonly [Rgb, Rgb, Rgb] = [
   [44, 52, 104],
@@ -161,6 +174,12 @@ const NOISE_SVG =
   "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
 
 export default function FluidAmbient({ coverDataUrl, useCover, attention, ecoMode = false }: FluidAmbientProps) {
+  const [phase, setPhase] = useState(getCircadianPhase);
+  useEffect(() => {
+    const timer = window.setInterval(() => setPhase(getCircadianPhase()), 600_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const [extracted, setExtracted] = useState<{ src: string; palette: readonly [Rgb, Rgb, Rgb] } | null>(null);
 
   useEffect(() => {
@@ -180,17 +199,32 @@ export default function FluidAmbient({ coverDataUrl, useCover, attention, ecoMod
     return FALLBACK;
   }, [useCover, coverDataUrl, extracted]);
 
+  const circadianClass = 'pointer-events-none fixed inset-0 transition-[filter,opacity] duration-[2000ms]';
+  const filter = CIRCADIAN_FILTER[phase];
+  const duskGlaze = (
+    <div
+      className="absolute inset-0 transition-opacity duration-[2000ms]"
+      style={{
+        background: 'radial-gradient(ellipse at 68% 10%, rgba(235, 165, 95, 0.045), transparent 68%)',
+        opacity: phase === 'dusk' ? 1 : 0,
+      }}
+    />
+  );
+
   if (ecoMode) {
     return (
       <div
         aria-hidden
-        className="pointer-events-none fixed inset-0"
+        className={circadianClass}
         style={{
+          filter,
           background: `radial-gradient(ellipse at 18% 8%, ${rgba(palette[0], 0.46)}, transparent 62%),
             radial-gradient(ellipse at 85% 28%, ${rgba(palette[1], 0.36)}, transparent 60%),
             radial-gradient(ellipse at 50% 108%, ${rgba(palette[2], 0.32)}, transparent 55%), #07080b`,
         }}
-      />
+      >
+        {duskGlaze}
+      </div>
     );
   }
 
@@ -198,7 +232,7 @@ export default function FluidAmbient({ coverDataUrl, useCover, attention, ecoMod
   const colorTransition = 'background 2.4s cubic-bezier(0.22, 1, 0.36, 1)';
 
   return (
-    <div aria-hidden className="pointer-events-none fixed inset-0 overflow-hidden bg-[#07080b]">
+    <div aria-hidden className={circadianClass + " overflow-hidden bg-[#07080b]"} style={{ filter }}>
       {/* Ambient blobs */}
       <div className="absolute inset-0" style={{ filter: 'blur(90px) saturate(115%)', transform: 'translateZ(0)' }}>
         <div
@@ -255,6 +289,8 @@ export default function FluidAmbient({ coverDataUrl, useCover, attention, ecoMod
             'radial-gradient(130% 110% at 50% 45%, rgba(7,8,11,0) 40%, rgba(7,8,11,0.55) 78%, rgba(7,8,11,0.92) 100%)',
         }}
       />
+
+      {duskGlaze}
 
       {/* Grain to kill gradient banding on high-DPI */}
       <div

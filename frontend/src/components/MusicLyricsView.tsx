@@ -993,10 +993,13 @@ export default function MusicLyricsView({
                   >
                     {isLocked && <Lock className="h-2.5 w-2.5 text-white/70" strokeWidth={2.2} />}
                     <span>{sourceLabel}</span>
+                    {!isLocked && (media.availableSources?.length ?? 0) >= 2 && (
+                      <span className="font-mono text-[9.5px] text-white/35">· {media.availableSources?.length}</span>
+                    )}
                   </button>
                   {sourceMenuOpen && (
-                    <div className="ad-rise ad-obsidian absolute bottom-9 right-0 w-[184px] rounded-[18px] !bg-[#0b0d13]/96 p-1.5">
-                      <div className="px-2.5 pb-1 pt-1 text-[10px] tracking-[0.18em] text-white/35">默认媒体源</div>
+                    <div className="ad-rise ad-obsidian absolute bottom-9 right-0 w-[196px] rounded-[18px] !bg-[#0b0d13]/96 p-1.5">
+                      <div className="px-2.5 pb-1 pt-1 text-[10px] tracking-[0.14em] text-white/35">媒体源（点选可锁定）</div>
                       {sourceOptions.map((src) => {
                         const active = preferredSource.toLowerCase() === src.toLowerCase();
                         return (

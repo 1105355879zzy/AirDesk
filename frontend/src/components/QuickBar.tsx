@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { ChevronDown, ChevronUp, Clock3, EyeOff, FlaskConical, Leaf, Maximize2, Minimize2, Moon, Music2, Pause, Play, RotateCcw, Sparkles, Timer, Usb, Wand2 } from 'lucide-react';
-import type { AirDeskCommand, TabletEcoOptions, ViewMode } from '../types/airdesk';
+import { hasDailyActivity } from './DailyFootprintCard';
+import type { AirDeskCommand, DailySummary, TabletEcoOptions, ViewMode } from '../types/airdesk';
 import type { SystemBadgeMode } from '../hooks/useAirDesk';
 import type { UsePomodoroResult } from '../hooks/usePomodoro';
 
@@ -59,6 +60,8 @@ interface QuickBarProps {
   systemBadgeMode: SystemBadgeMode;
   setSystemBadgeMode: (mode: SystemBadgeMode) => void;
   sendCommand: (cmd: AirDeskCommand) => void;
+  daily?: DailySummary | null;
+  onOpenDaily?: () => void;
 }
 
 const DEFAULT_ECO_OPTIONS: TabletEcoOptions = {
@@ -77,7 +80,7 @@ const POMO_PRESETS = [
   { minutes: 25, label: '番茄专注' },
   { minutes: 45, label: '深度工作' },
   { minutes: 15, label: '短冲刺' },
-  { minutes: 5, label: '短暂休息' },
+  { minutes: 5, label: '短暂休息', kind: 'break' as const },
 ];
 
 const IDLE_MS = 8000;
@@ -91,6 +94,7 @@ const VIEW_OPTIONS: { mode: ViewMode; label: string; Icon: typeof Clock3 }[] = [
   { mode: 'auto', label: '自动', Icon: Wand2 },
   { mode: 'clock', label: '时钟', Icon: Clock3 },
   { mode: 'music', label: '音乐', Icon: Music2 },
+  { mode: 'focus', label: '专注', Icon: Timer },
 ];
 
 const DEMO_OPTIONS: { label: string; enabled: boolean; preset?: DemoPreset }[] = [
@@ -125,6 +129,8 @@ export default function QuickBar({
   systemBadgeMode,
   setSystemBadgeMode,
   sendCommand,
+  daily,
+  onOpenDaily,
 }: QuickBarProps) {
   const [demoOpen, setDemoOpen] = useState(false);
   const [dimOpen, setDimOpen] = useState(false);
@@ -323,7 +329,7 @@ export default function QuickBar({
                     key={p.minutes}
                     type="button"
                     onClick={() => {
-                      pomodoro.start(p.minutes, p.label);
+                      pomodoro.start(p.minutes, p.label, p.kind);
                       setPomoOpen(false);
                     }}
                     className="flex flex-col items-start rounded-[14px] border border-white/[0.05] bg-white/[0.03] px-3 py-2.5 text-left transition-colors hover:bg-white/[0.08]"
@@ -333,6 +339,17 @@ export default function QuickBar({
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  pomodoro.startStopwatch();
+                  setPomoOpen(false);
+                }}
+                className="mt-1.5 flex w-full items-center justify-between rounded-[14px] border border-white/[0.05] bg-white/[0.03] px-3 py-2 text-left text-[12px] text-white/75 transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                <span>正向计时 · 心流不设限</span>
+                <span className="font-mono text-[11px] text-white/45">00:00 → ∞</span>
+              </button>
               {pomodoro.status !== 'idle' && (
                 <div className="mt-2 flex items-center gap-1.5 border-t border-white/[0.06] pt-2">
                   <button
@@ -355,6 +372,16 @@ export default function QuickBar({
                   </button>
                 </div>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('focus');
+                  collapse();
+                }}
+                className="mt-2 flex w-full items-center justify-center rounded-[14px] border border-white/[0.06] bg-white/[0.04] px-3 py-2.5 text-[12px] text-white/60 transition-colors hover:bg-white/[0.09] hover:text-white"
+              >
+                进入沉浸专注页 →
+              </button>
             </div>
           )}
 
@@ -399,6 +426,17 @@ export default function QuickBar({
                   {badgeOption.label}
                 </span>
               </button>
+              {onOpenDaily && (
+                <button
+                  type="button"
+                  aria-label="打开今日足迹"
+                  onClick={() => { collapse(); onOpenDaily(); }}
+                  className="mt-2.5 flex w-full items-center justify-between gap-2 border-t border-white/[0.08] pt-2.5 text-left text-[11px] text-white/75 hover:text-white"
+                >
+                  <span>今日足迹</span>
+                  <span className="px-2 tabular-nums text-white/50">{daily && hasDailyActivity(daily) ? `${daily.songsPlayed} 首 · ${daily.aiCompleted} AI` : '查看'}</span>
+                </button>
+              )}
               <div className="mt-2.5 border-t border-white/[0.08] pt-2.5">
                 <div className="mb-1.5 text-[10.5px] tracking-[0.14em] text-white/45">屏幕方向</div>
                 <div className="grid grid-cols-3 gap-1 rounded-full bg-white/[0.04] p-1">
@@ -488,7 +526,7 @@ export default function QuickBar({
             <div className="ad-quickbar-views relative flex rounded-full bg-white/[0.035] p-[3px]">
               <span
                 aria-hidden
-                className="absolute bottom-[3px] top-[3px] w-[76px] rounded-full bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-transform duration-[600ms] ease-[cubic-bezier(0.22,1,0.36,1)] portrait:w-[60px]"
+                className="absolute bottom-[3px] top-[3px] w-[64px] rounded-full bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] transition-transform duration-[600ms] ease-[cubic-bezier(0.22,1,0.36,1)] portrait:w-[54px]"
                 style={{ transform: `translate3d(${Math.max(0, activeIndex) * 100}%,0,0)` }}
               />
               {VIEW_OPTIONS.map(({ mode, label, Icon }) => (
@@ -497,7 +535,7 @@ export default function QuickBar({
                   type="button"
                   onClick={() => setViewMode(mode)}
                   aria-pressed={viewMode === mode}
-                  className={`relative z-10 flex h-[38px] w-[76px] items-center justify-center gap-1.5 rounded-full text-[13px] transition-colors duration-300 portrait:h-[36px] portrait:w-[60px] portrait:gap-1 portrait:text-[12px] ${
+                  className={`relative z-10 flex h-[38px] w-[64px] shrink-0 items-center justify-center gap-1.5 rounded-full text-[13px] transition-colors duration-300 portrait:h-[36px] portrait:w-[54px] portrait:gap-1 portrait:text-[12px] ${
                     viewMode === mode ? 'text-white' : 'text-white/45 hover:text-white/75'
                   }`}
                 >

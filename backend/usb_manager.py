@@ -102,7 +102,7 @@ class UsbManager:
                 tmp.unlink(missing_ok=True)
         return serial, model
 
-    async def check(self) -> tuple[bool, str | None]:
+    async def check(self, force_verify: bool = False) -> tuple[bool, str | None]:
         async with self._check_lock:
             self.last_serial = None
             executable = await asyncio.to_thread(locate_adb, self.tools_dir)
@@ -120,7 +120,8 @@ class UsbManager:
                 return False, None
             serial, model = device
             endpoint = f'tcp:{self.port}'
-            mappings = await self._adb(executable, '-s', serial, 'reverse', '--list')
+            # After wake, a listed mapping may no longer forward traffic.
+            mappings = None if force_verify else await self._adb(executable, '-s', serial, 'reverse', '--list')
             if not any(row.split()[-2:] == [endpoint, endpoint] for row in (mappings or '').splitlines()):
                 if await self._adb(executable, '-s', serial, 'reverse', endpoint, endpoint) is None:
                     return False, None

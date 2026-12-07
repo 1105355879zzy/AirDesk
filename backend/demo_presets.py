@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import base64
 import time
+from datetime import date
 
 from backend.collectors.lyrics_provider import parse_lrc
-from backend.schemas import AiActivityItem, AiStateEnvelope, AiTaskState, AudioOutputDevice, MediaState, SystemMetrics, WeatherState
+from backend.schemas import (
+    AiActivityItem, AiStateEnvelope, AiTaskState, AudioOutputDevice, DailySummary, DailyTopTrack,
+    MediaState, SystemMetrics, WeatherState,
+)
 
 # Original demo lyrics, timed to a simulated 36-second track.
 DEMO_LRC = '''[ti:Paper Satellites]
@@ -127,6 +131,14 @@ class DemoPresets:
                           position_updated_at=now, lyrics=LYRICS if not self._track else [],
                           lyrics_status='synced' if not self._track else 'none', can_like=can_like,
                           is_liked=can_like and self._track in self._liked, **fields)
+
+    @staticmethod
+    def daily_summary() -> DailySummary:
+        return DailySummary(
+            date=date.today().isoformat(), songs_played=14, listening_minutes=52,
+            top_track=DailyTopTrack(title='Paper Satellites', artist='Northbound Signals', count=4),
+            ai_completed=6, ai_by_provider={'antigravity': 3, 'codex': 2, 'claude': 1}, focus_minutes=50,
+        )
 
     def weather(self) -> WeatherState:
         return WeatherState(available=True, temp_c=21, condition='clear', label='晴', city='本地',
