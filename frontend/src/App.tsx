@@ -283,15 +283,15 @@ export default function App() {
           sendCommand={sendCommand}
         />
 
-        {IS_STATIC_DEMO && showDemoHint && !pureFocus && (
-          <div className="fixed bottom-16 left-5 z-30 flex items-center gap-2 rounded-full border border-white/12 bg-[#0b0d13]/85 px-3.5 py-1.5 text-[11px] text-white/75 shadow-lg backdrop-blur-md">
+        {IS_STATIC_DEMO && showDemoHint && !pureFocus && !dockOpen && (
+          <div className="pointer-events-none fixed bottom-16 left-5 z-30 flex items-center gap-2 rounded-full border border-white/12 bg-[#0b0d13]/85 px-3.5 py-1.5 text-[11px] text-white/75 shadow-lg backdrop-blur-md">
             <span className="h-1.5 w-1.5 rounded-full bg-[#5fd4a1]" />
             <span>原版成品前端在线体验 · 点切歌/滑封面看 400 粒子 · 底栏「演示」切 AI 状态</span>
             <button
               type="button"
               aria-label="关闭提示"
               onClick={() => setShowDemoHint(false)}
-              className="ml-1 text-white/45 transition hover:text-white"
+              className="pointer-events-auto ml-1 text-white/45 transition hover:text-white"
             >
               ×
             </button>
