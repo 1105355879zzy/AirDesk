@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.atomic_io import atomic_replace
 from backend.schemas import AiStateEnvelope, DailySummary, DailyTopTrack, MediaState
 
 DAILY_STATS_PATH = Path(__file__).resolve().parents[1] / '.cache' / 'daily_stats.json'
@@ -24,6 +25,8 @@ class _StoredStats(BaseModel):
     ai_completed: int = 0
     ai_by_provider: dict[str, int] = Field(default_factory=dict)
     focus_minutes: int = 0
+    focus_sessions: int = 0
+    focus_by_label: dict[str, int] = Field(default_factory=dict)
     seen_ai_keys: list[str] = Field(default_factory=list)
 
 
@@ -137,9 +140,16 @@ class DailyStatsCollector:
             self.flush()
         return rolled_over or changed
 
-    def record_focus(self, minutes: int) -> bool:
+    def record_focus(self, minutes: int, label: str | None = None) -> bool:
         self._rollover()
-        self._stats.focus_minutes += max(1, min(240, minutes))
+        minutes = max(1, min(240, minutes))
+        self._stats.focus_minutes += minutes
+        self._stats.focus_sessions += 1
+        label = (label or '').strip()[:16] or '专注'
+        by_label = self._stats.focus_by_label
+        by_label[label] = by_label.get(label, 0) + minutes
+        if len(by_label) > 12:
+            self._stats.focus_by_label = dict(sorted(by_label.items(), key=lambda item: -item[1])[:12])
         self._dirty = True
         self.flush()
         return True
@@ -154,7 +164,8 @@ class DailyStatsCollector:
             date=self._stats.date, songs_played=self._stats.songs_played,
             listening_minutes=self._listening_minutes, top_track=top_track,
             ai_completed=self._stats.ai_completed, ai_by_provider=dict(self._stats.ai_by_provider),
-            focus_minutes=self._stats.focus_minutes,
+            focus_minutes=self._stats.focus_minutes, focus_sessions=self._stats.focus_sessions,
+            focus_by_label=dict(self._stats.focus_by_label),
         )
 
     def flush(self) -> None:
@@ -172,7 +183,7 @@ class DailyStatsCollector:
                 file.write(self._stats.model_dump_json())
                 file.flush()
                 os.fsync(file.fileno())
-            tmp.replace(self.path)
+            atomic_replace(tmp, self.path)
             self._dirty = False
             self._saved_listening_minutes = self._listening_minutes
         except OSError:

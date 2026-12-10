@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
+from backend.atomic_io import atomic_replace
 from backend.collectors.ai_monitor import AiMonitor
 from backend.collectors.daily_stats import DailyStatsCollector
 from backend.collectors.lyrics_provider import LyricsProvider, Result
@@ -107,7 +108,7 @@ def get_or_create_lan_pin(pin_path: Path | None = None) -> str:
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', delete=False, dir=path.parent) as file:
                 tmp = Path(file.name)
                 file.write(pin)
-            tmp.replace(path)
+            atomic_replace(tmp, path)
         finally:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)
@@ -482,7 +483,7 @@ class AirDesk:
         if action == 'pomodoro_completed':
             if command.minutes is None:
                 return False, 'minutes_required'
-            self.daily_stats.record_focus(command.minutes)
+            self.daily_stats.record_focus(command.minutes, command.label)
             self.publish()
             return True, 'recorded'
         if action == 'demo_mode':

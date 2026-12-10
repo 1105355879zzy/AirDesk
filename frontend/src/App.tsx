@@ -118,7 +118,9 @@ export default function App() {
     toggleFullscreen,
     sendCommand,
   } = useAirDesk();
-  const reportFocus = useCallback((minutes: number) => sendCommand({ type: 'pomodoro_completed', minutes }), [sendCommand]);
+  const reportFocus = useCallback((minutes: number, label: string) => {
+    sendCommand({ type: 'pomodoro_completed', minutes: Math.min(240, minutes), label });
+  }, [sendCommand]);
   const pomodoro = usePomodoro(reportFocus);
   // `?focusPreview=sea|eclipse` deep-links straight to the Focus page (visual review / tablet bookmark).
   useEffect(() => {

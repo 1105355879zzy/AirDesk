@@ -9,6 +9,7 @@ import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from backend.atomic_io import atomic_replace
 from backend.schemas import TabletEcoOptions
 from backend.usb_manager import TOOLS_DIR, UsbManager, locate_adb, parse_devices
 
@@ -64,7 +65,7 @@ class TabletPowerManager:
                 json.dump(backups, file, ensure_ascii=False)
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(temp_path, self.backup_path)
+            atomic_replace(temp_path, self.backup_path)
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)

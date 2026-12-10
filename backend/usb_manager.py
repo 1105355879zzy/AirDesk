@@ -12,6 +12,8 @@ from pathlib import Path
 
 import httpx
 
+from backend.atomic_io import atomic_replace
+
 TOOLS_DIR = Path(__file__).resolve().parent / 'tools'
 DEVICE_CONFIG_PATH = Path(__file__).resolve().parent / '.cache' / 'usb_device.json'
 LOG = logging.getLogger(__name__)
@@ -96,7 +98,7 @@ class UsbManager:
                 json.dump({'bound_serial': serial}, file)
                 file.flush()
                 os.fsync(file.fileno())
-            tmp.replace(self.config_path)
+            atomic_replace(tmp, self.config_path)
         finally:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)

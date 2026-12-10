@@ -85,7 +85,7 @@ export default function ClockView({ media, weather, daily, onOpenDaily, showNowP
           <button
             type="button"
             onClick={onOpenDaily}
-            className="mt-3.5 rounded-full px-3 py-1 text-[12px] tracking-[0.06em] text-white/38 transition-colors hover:bg-white/[0.05] hover:text-white/75"
+            className="mt-3.5 max-w-[calc(100vw-2rem)] truncate rounded-full px-3 py-1 text-[12px] tracking-[0.06em] text-white/38 transition-colors hover:bg-white/[0.05] hover:text-white/75"
           >
             {[
               '今日',

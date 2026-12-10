@@ -13,12 +13,15 @@ export function hasDailyActivity(daily?: DailySummary | null): boolean {
 
 function getCardDetails(daily: DailySummary) {
   const providers = Object.entries(daily.aiByProvider).map(([id, count]) => `${PROVIDER_NAMES.get(id) ?? id} ×${count}`);
+  const focusLabels = Object.entries(daily.focusByLabel ?? {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4);
   const stats = [
     { label: '今日听歌', value: daily.songsPlayed, unit: '首', caption: `${daily.listeningMinutes} 分钟` },
     { label: 'AI 完工', value: daily.aiCompleted, unit: '次', caption: providers.length ? `${providers.length} 个来源` : '稳步推进' },
-    { label: '专注时长', value: daily.focusMinutes, unit: '分钟', caption: '番茄钟累计' },
+    { label: '专注时长', value: daily.focusMinutes, unit: '分钟', caption: daily.focusSessions ? `共 ${daily.focusSessions} 段` : '番茄钟累计' },
   ];
-  return { providers, stats };
+  return { providers, focusLabels, stats };
 }
 
 function downloadPoster(daily: DailySummary) {
@@ -27,7 +30,7 @@ function downloadPoster(daily: DailySummary) {
   canvas.height = 1350;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D unavailable');
-  const { providers, stats } = getCardDetails(daily);
+  const { providers, focusLabels, stats } = getCardDetails(daily);
   const font = '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif';
   const text = (value: string, x: number, y: number, size: number, color: string, maxWidth: number, weight = 400) => {
     ctx.font = `${weight} ${size}px ${font}`;
@@ -84,13 +87,41 @@ function downloadPoster(daily: DailySummary) {
   if (providers.length) {
     text('AI 完工来源', 88, nextY + 32, 27, muted, 904);
     text(providers.join('  ·  '), 88, nextY + 86, 30, bright, 904);
+    nextY += 132;
   } else if (!hasDailyActivity(daily) && !daily.topTrack) {
     text(EMPTY_MESSAGE, 88, nextY + 48, 30, muted, 904);
   }
 
+  if (focusLabels.length) {
+    text('专注标签', 88, nextY + 26, 27, muted, 904);
+    let cx = 88;
+    let cy = nextY + 46;
+    const maxRight = 88 + 904;
+    focusLabels.forEach(([label, minutes]) => {
+      const duration = `${minutes}m`;
+      ctx.font = `400 24px ${font}`;
+      const durationWidth = ctx.measureText(duration).width;
+      const labelWidth = Math.min(340, ctx.measureText(label).width);
+      const width = Math.min(440, labelWidth + durationWidth + 46);
+      if (cx > 88 && cx + width > maxRight) {
+        cx = 88;
+        cy += 54;
+      }
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, width, 42, 21);
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fill();
+      text(label, cx + 18, cy + 29, 24, '#e0dfec', width - durationWidth - 46);
+      text(duration, cx + width - durationWidth - 18, cy + 29, 24, muted, durationWidth);
+      cx += width + 16;
+    });
+    nextY = cy + 42;
+  }
+
+  const footerY = Math.max(1188, nextY + 24);
   ctx.fillStyle = 'rgba(255,255,255,0.10)';
-  ctx.fillRect(88, 1188, 904, 2);
-  text('AirDesk · 桌面伴侣屏', 88, 1255, 28, muted, 904);
+  ctx.fillRect(88, footerY, 904, 2);
+  text('AirDesk · 桌面伴侣屏', 88, footerY + 67, 28, muted, 904);
 
   const link = document.createElement('a');
   link.href = canvas.toDataURL('image/png');
@@ -106,7 +137,7 @@ export default function DailyFootprintCard({ daily, onClose }: { daily: DailySum
   const saveRef = useRef<HTMLButtonElement>(null);
   const feedbackTimer = useRef<number | undefined>(undefined);
   const [feedback, setFeedback] = useState<'saved' | 'error' | null>(null);
-  const { providers, stats } = getCardDetails(daily);
+  const { providers, focusLabels, stats } = getCardDetails(daily);
   const track = daily.topTrack;
 
   useEffect(() => {
@@ -142,7 +173,7 @@ export default function DailyFootprintCard({ daily, onClose }: { daily: DailySum
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="ad-rise ad-obsidian relative w-full max-w-[392px] overflow-hidden rounded-[26px] !bg-[#0b0d14]/96 p-5 text-white"
+        className="ad-rise ad-obsidian relative max-h-[calc(100dvh-2rem)] w-full max-w-[392px] overflow-x-hidden overflow-y-auto rounded-[26px] !bg-[#0b0d14]/96 p-5 text-white"
         onKeyDown={(event) => {
           if (event.key === 'Tab') {
             event.preventDefault();
@@ -187,6 +218,16 @@ export default function DailyFootprintCard({ daily, onClose }: { daily: DailySum
           {providers.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-white/55">
               {providers.map((provider, index) => <span key={index} className="rounded-full bg-white/[0.05] px-2 py-0.5">{provider}</span>)}
+            </div>
+          )}
+          {focusLabels.length > 0 && (
+            <div role="group" aria-label="专注标签" className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-white/55">
+              {focusLabels.map(([label, minutes]) => (
+                <span key={label} title={`${label} ${minutes}m`} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-white/[0.05] px-2 py-0.5">
+                  <span className="truncate">{label}</span>
+                  <span className="shrink-0 tabular-nums">{minutes}m</span>
+                </span>
+              ))}
             </div>
           )}
           {!hasDailyActivity(daily) && daily.listeningMinutes === 0 && <p className="mt-4 text-[12px] leading-relaxed text-white/45">{EMPTY_MESSAGE}</p>}

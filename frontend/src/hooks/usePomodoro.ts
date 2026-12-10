@@ -24,6 +24,7 @@ export interface PomodoroState {
 }
 
 export interface UsePomodoroResult extends PomodoroState {
+  kind?: PomodoroKind;
   start: (minutes: number, label?: string, kind?: PomodoroKind) => void;
   startStopwatch: (label?: string) => void;
   setLabel: (label: string) => void;
@@ -48,7 +49,7 @@ function localDateKey(d = new Date()): string {
 function readStoredLabel(): string {
   try {
     const raw = localStorage.getItem(LABEL_STORAGE_KEY)?.trim();
-    if (raw) return raw.slice(0, 16);
+    if (raw) return normalizeLabel(raw, '专注');
   } catch {
     // ignore storage errors
   }
@@ -63,15 +64,17 @@ function saveStoredLabel(label: string) {
   }
 }
 
+function filterTodaySessions(sessions: FocusSessionRecord[], date = localDateKey()): FocusSessionRecord[] {
+  return sessions.filter((s) => s && typeof s.id === 'string' && typeof s.durationMs === 'number'
+    && s.durationMs > 0 && typeof s.endedAt === 'number' && localDateKey(new Date(s.endedAt)) === date).slice(-24);
+}
+
 function readTodaySessions(): FocusSessionRecord[] {
   try {
     const raw = localStorage.getItem(STRATA_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as { date?: string; sessions?: FocusSessionRecord[] };
-    if (parsed.date !== localDateKey() || !Array.isArray(parsed.sessions)) return [];
-    return parsed.sessions
-      .filter((s) => s && typeof s.id === 'string' && typeof s.durationMs === 'number' && s.durationMs > 0)
-      .slice(-24);
+    const parsed = JSON.parse(raw) as { sessions?: FocusSessionRecord[] };
+    return Array.isArray(parsed.sessions) ? filterTodaySessions(parsed.sessions) : [];
   } catch {
     return [];
   }
@@ -79,17 +82,15 @@ function readTodaySessions(): FocusSessionRecord[] {
 
 function saveTodaySessions(sessions: FocusSessionRecord[]) {
   try {
-    localStorage.setItem(
-      STRATA_STORAGE_KEY,
-      JSON.stringify({ date: localDateKey(), sessions: sessions.slice(-24) }),
-    );
+    const date = localDateKey();
+    localStorage.setItem(STRATA_STORAGE_KEY, JSON.stringify({ date, sessions: filterTodaySessions(sessions, date) }));
   } catch {
     // ignore storage errors
   }
 }
 
 function normalizeLabel(label: string | undefined, fallback: string): string {
-  const trimmed = (label ?? '').trim().slice(0, 16);
+  const trimmed = Array.from((label ?? '').trim()).slice(0, 16).join('');
   return trimmed || fallback || '专注';
 }
 
@@ -97,7 +98,7 @@ type ActiveTimer =
   | { mode: 'countdown'; deadlineAt: number; totalMs: number }
   | { mode: 'stopwatch'; originAt: number };
 
-export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoroResult {
+export function usePomodoro(onComplete?: (minutes: number, label: string) => void): UsePomodoroResult {
   const [state, setState] = useState<PomodoroState>(() => ({
     status: 'idle',
     mode: 'countdown',
@@ -112,8 +113,32 @@ export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoro
   const [timer, setTimer] = useState<ActiveTimer | null>(null);
   const activeTimer = useRef<ActiveTimer | null>(null);
   const activeKind = useRef<PomodoroKind>('work');
-  const latestLabel = useRef<string>(state.label);
-  latestLabel.current = state.label;
+  const latestLabel = useRef(state.label);
+  const todaySessions = useRef(state.todaySessions);
+  const checkedDate = useRef<string | null>(null);
+
+  const updateSessions = useCallback((sessions: FocusSessionRecord[]) => {
+    todaySessions.current = sessions;
+    setState((prev) => ({ ...prev, todaySessions: sessions }));
+  }, []);
+
+  const checkDate = useCallback(() => {
+    const date = localDateKey();
+    if (date === checkedDate.current) return;
+    checkedDate.current = date;
+    const sessions = filterTodaySessions(todaySessions.current, date);
+    if (sessions.length !== todaySessions.current.length) updateSessions(sessions);
+  }, [updateSessions]);
+
+  useEffect(() => {
+    checkDate();
+    const id = window.setInterval(checkDate, 1000);
+    document.addEventListener('visibilitychange', checkDate);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', checkDate);
+    };
+  }, [checkDate]);
 
   const schedule = useCallback((next: ActiveTimer | null) => {
     activeTimer.current = next;
@@ -121,51 +146,41 @@ export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoro
   }, []);
 
   const appendSession = useCallback(
-    (record: FocusSessionRecord, reportToDaily: boolean) => {
-      setState((prev) => {
-        const nextSessions = [...prev.todaySessions, record].slice(-24);
-        saveTodaySessions(nextSessions);
-        return { ...prev, todaySessions: nextSessions };
-      });
-      if (reportToDaily) {
-        const minutes = Math.max(1, Math.round(record.durationMs / 60_000));
-        onComplete?.(minutes);
-      }
+    (mode: PomodoroMode, durationMs: number) => {
+      const endedAt = Date.now();
+      const label = latestLabel.current;
+      const record: FocusSessionRecord = {
+        id: `${endedAt}-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        mode,
+        durationMs,
+        endedAt,
+      };
+      const sessions = filterTodaySessions([...todaySessions.current, record]);
+      updateSessions(sessions);
+      saveTodaySessions(sessions);
+      onComplete?.(Math.max(1, Math.round(durationMs / 60_000)), label);
     },
-    [onComplete],
+    [onComplete, updateSessions],
   );
 
   useEffect(() => {
     if (!timer) return;
     const tick = () => {
       if (activeTimer.current !== timer) return;
+      checkDate();
       if (timer.mode === 'countdown') {
         const left = timer.deadlineAt - Date.now();
         if (left <= 0) {
           schedule(null);
-          const isWork = activeKind.current === 'work';
-          const record: FocusSessionRecord = {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            label: latestLabel.current,
-            mode: 'countdown',
-            durationMs: timer.totalMs,
-            endedAt: Date.now(),
-          };
-          setState((prev) => {
-            const nextSessions = [...prev.todaySessions, record].slice(-24);
-            saveTodaySessions(nextSessions);
-            return {
-              ...prev,
-              status: 'finished',
-              remainingMs: 0,
-              elapsedMs: prev.totalMs,
-              needsAttention: true,
-              todaySessions: nextSessions,
-            };
-          });
-          if (isWork) {
-            onComplete?.(Math.max(1, Math.round(timer.totalMs / 60_000)));
-          }
+          setState((prev) => ({
+            ...prev,
+            status: 'finished',
+            remainingMs: 0,
+            elapsedMs: prev.totalMs,
+            needsAttention: true,
+          }));
+          if (activeKind.current === 'work') appendSession('countdown', timer.totalMs);
         } else {
           setState((prev) => ({
             ...prev,
@@ -184,10 +199,11 @@ export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoro
     tick();
     const id = window.setInterval(tick, 250);
     return () => window.clearInterval(id);
-  }, [timer, onComplete, schedule]);
+  }, [timer, appendSession, checkDate, schedule]);
 
   const setLabel = useCallback((nextLabel: string) => {
     const clean = normalizeLabel(nextLabel, '专注');
+    latestLabel.current = clean;
     saveStoredLabel(clean);
     setState((prev) => ({ ...prev, label: clean }));
   }, []);
@@ -212,6 +228,7 @@ export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoro
       const clampedMin = Math.max(1 / 6, Math.min(180, minutes));
       const totalMs = Math.max(10_000, Math.round(clampedMin * 60 * 1000));
       const nextLabel = normalizeLabel(label, latestLabel.current);
+      latestLabel.current = nextLabel;
       saveStoredLabel(nextLabel);
       activeKind.current = kind;
       schedule({ mode: 'countdown', deadlineAt: Date.now() + totalMs, totalMs });
@@ -232,6 +249,7 @@ export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoro
   const startStopwatch = useCallback(
     (label?: string) => {
       const nextLabel = normalizeLabel(label, latestLabel.current);
+      latestLabel.current = nextLabel;
       saveStoredLabel(nextLabel);
       activeKind.current = 'work';
       schedule({ mode: 'stopwatch', originAt: Date.now() });
@@ -291,20 +309,10 @@ export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoro
         finalElapsed = Math.max(0, current.totalMs - Math.max(0, current.deadlineAt - Date.now()));
       }
     }
-    const shouldRecord = state.status !== 'idle' && state.status !== 'finished' && finalElapsed >= 60_000;
-    const isWork = activeKind.current === 'work';
+    const wasActive = current !== null || state.status === 'paused';
     schedule(null);
-    if (shouldRecord) {
-      appendSession(
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          label: latestLabel.current,
-          mode: state.mode,
-          durationMs: finalElapsed,
-          endedAt: Date.now(),
-        },
-        isWork,
-      );
+    if (wasActive && activeKind.current === 'work' && finalElapsed >= 60_000) {
+      appendSession(state.mode, finalElapsed);
     }
     setState((prev) => ({
       ...prev,
@@ -328,6 +336,7 @@ export function usePomodoro(onComplete?: (minutes: number) => void): UsePomodoro
 
   return {
     ...state,
+    kind: activeKind.current,
     start,
     startStopwatch,
     setLabel,

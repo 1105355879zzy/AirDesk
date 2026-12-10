@@ -141,6 +141,8 @@ export interface DailySummary {
   aiCompleted: number;
   aiByProvider: Record<string, number>;
   focusMinutes: number;
+  focusSessions?: number;
+  focusByLabel?: Record<string, number>;
 }
 
 export interface AirDeskSnapshot {
@@ -172,6 +174,6 @@ export type AirDeskCommand =
     }
   | { type: 'tablet_eco_mode'; enabled: boolean }
   | { type: 'tablet_eco_options'; ecoOptions: TabletEcoOptions }
-  | { type: 'pomodoro_completed'; minutes: number };
+  | { type: 'pomodoro_completed'; minutes: number; label?: string };
 
 export type ViewMode = 'auto' | 'clock' | 'music' | 'focus';

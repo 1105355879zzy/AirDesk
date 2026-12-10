@@ -88,6 +88,8 @@ export class StaticDemoEngine {
   };
   private songsPlayed = 14;
   private focusMinutes = 50;
+  private focusSessions = 2;
+  private focusByLabel = new Map([['编码', 35], ['专注', 15]]);
 
   private currentPositionMs(now: number): number {
     if (!this.playing) return this.positionMs;
@@ -333,6 +335,8 @@ export class StaticDemoEngine {
         aiCompleted: 7,
         aiByProvider: { antigravity: 3, codex: 2, claude: 2 },
         focusMinutes: this.focusMinutes,
+        focusSessions: this.focusSessions,
+        focusByLabel: Object.fromEntries(this.focusByLabel),
       },
     };
   }
@@ -399,9 +403,17 @@ export class StaticDemoEngine {
       case 'tablet_eco_options':
         this.ecoOptions = { ...this.ecoOptions, ...cmd.ecoOptions };
         return true;
-      case 'pomodoro_completed':
-        this.focusMinutes += Math.max(1, Math.round(cmd.minutes));
+      case 'pomodoro_completed': {
+        const minutes = Math.max(1, Math.min(240, Math.round(cmd.minutes)));
+        const label = Array.from(cmd.label?.trim() ?? '').slice(0, 16).join('') || '专注';
+        this.focusMinutes += minutes;
+        this.focusSessions += 1;
+        this.focusByLabel.set(label, (this.focusByLabel.get(label) ?? 0) + minutes);
+        if (this.focusByLabel.size > 12) {
+          this.focusByLabel = new Map([...this.focusByLabel].sort((a, b) => b[1] - a[1]).slice(0, 12));
+        }
         return true;
+      }
       default:
         return false;
     }

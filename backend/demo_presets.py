@@ -138,6 +138,7 @@ class DemoPresets:
             date=date.today().isoformat(), songs_played=14, listening_minutes=52,
             top_track=DailyTopTrack(title='Paper Satellites', artist='Northbound Signals', count=4),
             ai_completed=6, ai_by_provider={'antigravity': 3, 'codex': 2, 'claude': 1}, focus_minutes=50,
+            focus_sessions=2, focus_by_label={'编码': 35, '专注': 15},
         )
 
     def weather(self) -> WeatherState:

@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import httpx
 
+from backend.atomic_io import atomic_replace
 from backend.schemas import WeatherCondition, WeatherState
 
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent.parent / '.cache' / 'weather.json'
@@ -75,7 +76,7 @@ class WeatherCollector:
                                              delete=False) as temp:
                 temp_path = Path(temp.name)
                 temp.write(state.model_dump_json().encode('utf-8'))
-            os.replace(temp_path, self.cache_path)
+            atomic_replace(temp_path, self.cache_path)
             temp_path = None
         except OSError:
             pass  # Weather still works when the cache directory is not writable.

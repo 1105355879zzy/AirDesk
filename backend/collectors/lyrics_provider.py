@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import re
 import tempfile
 import time
@@ -14,6 +13,7 @@ from weakref import WeakValueDictionary
 
 import httpx
 
+from backend.atomic_io import atomic_replace
 from backend.schemas import LyricLine, LyricsStatus
 
 CACHE_DIR = Path(__file__).resolve().parents[1] / '.cache' / 'lyrics'
@@ -140,7 +140,7 @@ class LyricsProvider:
                 temp = Path(file.name)
                 json.dump(dict(expires=expires, status=result[0], lines=[line.model_dump() for line in result[1]]),
                           file, ensure_ascii=False)
-            os.replace(temp, path)
+            atomic_replace(temp, path)
         except OSError:
             pass
         finally:

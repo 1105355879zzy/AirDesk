@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from backend import atomic_io
 from backend.collectors import media_collector, netease_probe
 from backend.collectors.ai_monitor import (
     COMPLETED_DISPLAY_MS, AiMonitor, _concise_summary, _extract_clean_topic, parse_antigravity_event, parse_codex_event,
@@ -42,6 +43,47 @@ from backend.usb_manager import UsbManager, parse_devices
 @pytest.fixture(autouse=True)
 def isolated_default_daily_stats(monkeypatch, tmp_path):
     monkeypatch.setattr('backend.collectors.daily_stats.DAILY_STATS_PATH', tmp_path / 'default_daily_stats.json')
+
+
+def test_atomic_replace_retries_permissions_then_succeeds(monkeypatch, tmp_path):
+    src, dst = tmp_path / 'new', tmp_path / 'current'
+    src.write_text('new', encoding='utf-8')
+    dst.write_text('old', encoding='utf-8')
+    calls, delays = [], []
+
+    def replace(source, target):
+        calls.append((source, target))
+        if len(calls) <= 2:
+            raise PermissionError('transient file lock')
+        os.replace(source, target)
+
+    monkeypatch.setattr(atomic_io, 'os', SimpleNamespace(replace=replace))
+    monkeypatch.setattr(atomic_io, 'time', SimpleNamespace(sleep=delays.append))
+    atomic_io.atomic_replace(src, str(dst))
+    assert calls == [(src, str(dst))] * 3
+    assert delays == [0.015, 0.030]
+    assert dst.read_text(encoding='utf-8') == 'new'
+    assert not src.exists()
+
+
+@pytest.mark.parametrize(('error', 'expected_delays'), [
+    (PermissionError('persistent file lock'), [0.015, 0.030, 0.060, 0.120, 0.2, 0.2]),
+    (FileNotFoundError('missing source'), []),
+])
+def test_atomic_replace_propagates_errors(monkeypatch, error, expected_delays):
+    calls, delays = [], []
+
+    def replace(source, target):
+        calls.append((source, target))
+        raise error
+
+    monkeypatch.setattr(atomic_io, 'os', SimpleNamespace(replace=replace))
+    monkeypatch.setattr(atomic_io, 'time', SimpleNamespace(sleep=delays.append))
+    with pytest.raises(type(error)) as raised:
+        atomic_io.atomic_replace('new', 'current')
+    assert raised.value is error
+    assert calls == [('new', 'current')] * (len(expected_delays) + 1)
+    assert delays == expected_delays
 
 
 def test_daily_stats_counts_dwell_and_caps_sleep_delta(tmp_path):
@@ -90,7 +132,7 @@ def test_daily_stats_deduplicates_ai_and_rolls_over(tmp_path):
     assert not stats.record_ai(envelope)
     assert stats.summary().ai_by_provider == {'codex': 1}
     stats.record_focus(300)
-    stats.record_focus(0)
+    stats.record_focus(0, '  编码  ')
     playing = MediaState(is_available=True, is_playing=True, title='Paper Satellites')
     for now in range(86):
         stats.record_media(playing, now)
@@ -101,6 +143,7 @@ def test_daily_stats_deduplicates_ai_and_rolls_over(tmp_path):
     assert restarted.summary() == DailySummary(
         date=today, songs_played=1, listening_minutes=1, top_track=DailyTopTrack(title='Paper Satellites'),
         ai_completed=1, ai_by_provider={'codex': 1}, focus_minutes=241,
+        focus_sessions=2, focus_by_label={'专注': 240, '编码': 1},
     )
 
     today = '2026-04-11'
@@ -112,6 +155,32 @@ def test_daily_stats_deduplicates_ai_and_rolls_over(tmp_path):
     assert DailyStatsCollector(path, date_fn).summary() == DailySummary(
         date=today, ai_completed=1, ai_by_provider={'codex': 1},
     )
+
+
+def test_daily_stats_loads_legacy_focus_minutes_and_tracks_new_sessions(tmp_path):
+    path = tmp_path / 'daily_stats.json'
+    today = '2026-04-10'
+    path.write_text(json.dumps({'date': today, 'songs_played': 3, 'focus_minutes': 50}), encoding='utf-8')
+    stats = DailyStatsCollector(path, lambda: today)
+    assert stats.summary() == DailySummary(date=today, songs_played=3, focus_minutes=50)
+
+    stats.record_focus(10)
+    stats.record_focus(5, '  ')
+    stats.record_focus(12, '  ' + '编' * 20 + '  ')
+    stats.record_focus(8, '编' * 16)
+    assert DailyStatsCollector(path, lambda: today).summary() == DailySummary(
+        date=today, songs_played=3, focus_minutes=85, focus_sessions=4,
+        focus_by_label={'专注': 15, '编' * 16: 20},
+    )
+
+
+def test_daily_stats_bounds_focus_label_distribution(tmp_path):
+    stats = DailyStatsCollector(tmp_path / 'daily_stats.json', lambda: '2026-04-10')
+    for index in range(13):
+        stats.record_focus(index + 1, f'label{index}')
+    summary = stats.summary()
+    assert summary.focus_minutes == 91 and summary.focus_sessions == 13
+    assert summary.focus_by_label == {f'label{index}': index + 1 for index in range(1, 13)}
 
 
 def test_lrc_sort_offsets_fraction_translation_and_plain():
@@ -492,13 +561,19 @@ def test_pomodoro_control_updates_live_daily_and_demo_has_sample(client, tmp_pat
     assert client.post('/api/control', json={**control, 'minutes': 25}).json() == {
         'ok': True, 'status': 'recorded',
     }
+    assert client.post('/api/control', json={**control, 'minutes': 15, 'label': '  编码  '}).json() == {
+        'ok': True, 'status': 'recorded',
+    }
+    assert client.post('/api/control', json={**control, 'minutes': 15, 'label': '编' * 25}).status_code == 422
     live = client.get('/api/snapshot').json()['daily']
-    assert live['focusMinutes'] == 25
+    assert live['focusMinutes'] == 40 and live['focusSessions'] == 2
+    assert live['focusByLabel'] == {'专注': 25, '编码': 15}
     assert (tmp_path / 'daily_stats.json').exists()
 
     assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': 'ai_done'}).json()['ok']
     assert client.get('/api/snapshot').json()['daily'] == {
-        'date': live['date'], 'focusMinutes': 50, 'songsPlayed': 14, 'listeningMinutes': 52,
+        'date': live['date'], 'focusMinutes': 50, 'focusSessions': 2, 'focusByLabel': {'编码': 35, '专注': 15},
+        'songsPlayed': 14, 'listeningMinutes': 52,
         'topTrack': {'title': 'Paper Satellites', 'artist': 'Northbound Signals', 'count': 4},
         'aiCompleted': 6, 'aiByProvider': {'antigravity': 3, 'codex': 2, 'claude': 1},
     }

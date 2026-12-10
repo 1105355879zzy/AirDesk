@@ -167,6 +167,8 @@ class DailySummary(CamelModel):
     ai_completed: int = 0
     ai_by_provider: dict[str, int] = Field(default_factory=dict)
     focus_minutes: int = 0
+    focus_sessions: int = 0
+    focus_by_label: dict[str, int] = Field(default_factory=dict)
 
 
 class AirDeskSnapshot(CamelModel):
@@ -196,6 +198,7 @@ class AirDeskCommand(CamelModel):
     ]
     volume: Optional[int] = None
     minutes: Optional[int] = Field(default=None, ge=1, le=240)
+    label: Optional[str] = Field(default=None, max_length=24)
     source: Optional[str] = None
     device_id: str | None = None
     task_id: Optional[str] = None

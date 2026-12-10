@@ -5,7 +5,6 @@ import base64
 import hashlib
 import json
 import logging
-import os
 import re
 import subprocess
 import sys
@@ -20,6 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
+from backend.atomic_io import atomic_replace
 from backend.collectors.netease_probe import (
     NetEaseProbe, load_liked_song_ids, trigger_netease_like_hotkey, upcoming_tracks,
 )
@@ -443,7 +443,7 @@ class MediaCollector:
             try:
                 file.write(data)
                 file.close()  # Windows requires the temporary file to be closed before replacement.
-                os.replace(temp, path)
+                atomic_replace(temp, path)
             finally:
                 file.close()
                 temp.unlink(missing_ok=True)

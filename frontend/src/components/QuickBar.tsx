@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
-import { ChevronDown, ChevronUp, Clock3, EyeOff, FlaskConical, Leaf, Maximize2, Minimize2, Moon, Music2, Pause, Play, RotateCcw, Sparkles, Timer, Usb, Wand2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Clock3, EyeOff, FlaskConical, Leaf, Maximize2, Minimize2, Moon, Music2, Pause, Play, RotateCcw, Sparkles, Square, Timer, Usb, Wand2 } from 'lucide-react';
 import { hasDailyActivity } from './DailyFootprintCard';
 import type { AirDeskCommand, DailySummary, TabletEcoOptions, ViewMode } from '../types/airdesk';
 import type { SystemBadgeMode } from '../hooks/useAirDesk';
@@ -231,6 +231,11 @@ export default function QuickBar({
   const activeIndex = VIEW_OPTIONS.findIndex((o) => o.mode === viewMode);
   const dimPct = Math.round(dimLevel * 100);
   const badgeOption = SYSTEM_BADGE_OPTIONS[systemBadgeMode];
+  const pomoActive = pomodoro.status === 'running' || pomodoro.status === 'paused';
+  const pomoCanFinish = pomoActive && pomodoro.elapsedMs >= 60_000;
+  const pomoEndLabel = pomoCanFinish
+    ? (pomodoro.kind === 'break' ? '结束休息' : '结束（记入今日）')
+    : (pomodoro.status === 'finished' ? '清除提醒' : '重置');
 
   const iconBtn = (active: boolean) =>
     `flex h-11 w-11 items-center justify-center rounded-full transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-90 ${
@@ -352,23 +357,27 @@ export default function QuickBar({
               </button>
               {pomodoro.status !== 'idle' && (
                 <div className="mt-2 flex items-center gap-1.5 border-t border-white/[0.06] pt-2">
-                  <button
-                    type="button"
-                    onClick={pomodoro.togglePause}
-                    className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full bg-white/[0.1] text-[12px] text-white hover:bg-white/[0.15]"
-                  >
-                    {pomodoro.status === 'running' ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                    {pomodoro.status === 'running' ? '暂停' : '继续'}
-                  </button>
+                  {pomoActive && (
+                    <button
+                      type="button"
+                      onClick={pomodoro.togglePause}
+                      className="flex h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-white/[0.1] text-[12px] text-white hover:bg-white/[0.15]"
+                    >
+                      {pomodoro.status === 'running' ? <Pause aria-hidden className="h-3.5 w-3.5" /> : <Play aria-hidden className="h-3.5 w-3.5" />}
+                      {pomodoro.status === 'running' ? '暂停' : '继续'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
-                      pomodoro.reset();
+                      if (pomoCanFinish) pomodoro.finishSession();
+                      else pomodoro.reset();
                       setPomoOpen(false);
                     }}
-                    className="flex h-9 items-center justify-center gap-1 rounded-full bg-white/[0.05] px-3 text-[12px] text-white/60 hover:bg-white/[0.1] hover:text-white"
+                    className="flex h-9 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-white/[0.05] px-3 text-[12px] text-white/70 hover:bg-white/[0.1] hover:text-white"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" /> 结束
+                    {pomoCanFinish ? <Square aria-hidden className="h-3 w-3" /> : <RotateCcw aria-hidden className="h-3.5 w-3.5" />}
+                    {pomoEndLabel}
                   </button>
                 </div>
               )}
