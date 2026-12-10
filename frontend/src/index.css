@@ -396,6 +396,49 @@
 }
 .ad-calm-marquee { animation: ad-calm-marquee 11s ease-in-out infinite; }
 
+/* ── Focus page chrome — scene-linked micro-motion ────────────
+   Opacity / transform only: slow amplitudes, no strobing, and every
+   one of them is switched off under prefers-reduced-motion. */
+@keyframes ad-fd-colon {
+  0%, 100% { opacity: 0.92; }
+  50% { opacity: 0.5; }
+}
+.ad-fd-colon { animation: ad-fd-colon 2.8s ease-in-out infinite; }
+
+@keyframes ad-fd-edge {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+.ad-fd-edge { animation: ad-fd-edge 3.8s ease-in-out infinite; }
+
+@keyframes ad-fd-travel {
+  0%, 100% { background-position: 50% -120%; }
+  50% { background-position: 50% 220%; }
+}
+.ad-fd-travel { animation: ad-fd-travel 9s ease-in-out infinite; }
+
+@keyframes ad-fd-soft {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+.ad-fd-soft { animation: ad-fd-soft 4.2s ease-in-out infinite; }
+
+@keyframes ad-fd-settle {
+  0% { opacity: 0.45; transform: translate3d(0, 1.5px, 0); }
+  100% { opacity: 1; transform: none; }
+}
+.ad-fd-settle { animation: ad-fd-settle 1200ms var(--ease-spring) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-fd-colon,
+  .ad-fd-edge,
+  .ad-fd-travel,
+  .ad-fd-soft,
+  .ad-fd-settle {
+    animation: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ad-drift-a,
   .ad-drift-b,

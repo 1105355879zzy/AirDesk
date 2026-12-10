@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { MediaState } from '../types/airdesk';
 import type { PomodoroKind, PomodoroMode, UsePomodoroResult } from '../hooks/usePomodoro';
-import { SedimentEngine, type FocusLayout } from './focus/sedimentEngine';
-import { SCENE_LABELS, mineralFor, rgba } from './focus/minerals';
+import { approach, clamp, type FocusRenderer, type FocusSceneId, type SceneFrame } from './focus/types';
+import { DEFAULT_SCENE, SCENE_STORAGE_KEY, isSceneId, sceneDef, sceneReady } from './focus/scenes';
+import { readFocusPreview, usePreviewPomodoro } from './focus/preview';
+import FocusDigits from './focus/FocusDigits';
+import { SceneButton, SceneDot, SceneRule, SceneSlash, SceneSwitch, TEXT } from './focus/FocusChrome';
 
 export interface FocusViewProps {
   pomodoro: UsePomodoroResult;
@@ -14,474 +17,779 @@ export interface FocusViewProps {
   onOpenMusic: () => void;
 }
 
-const SNAPS = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180];
-const EASE = 'cubic-bezier(0.22,1,0.36,1)';
+const RAIL_TICKS = [5, 15, 25, 45, 60, 90, 120, 180];
+const LABEL_PRESETS = ['专注', '学习', '编码', '阅读', '写作', '休息'];
+const MAX_MIN = 180;
+const SQ_MAX = Math.sqrt(MAX_MIN);
+const HOUR_MS = 3_600_000;
+const CALM_AFTER_MS = 7000;
 
-type Gesture = { id: number; x0: number; y0: number; t0: number; kind: 'none' | 'dial'; from: number; snap: number | null };
+const minToT = (m: number): number => (Math.sqrt(clamp(m, 1, MAX_MIN)) - 1) / (SQ_MAX - 1);
+const tToMin = (t: number): number => {
+  const s = 1 + clamp(t, 0, 1) * (SQ_MAX - 1);
+  return s * s;
+};
 
-const clampMin = (m: number) => Math.max(1, Math.min(180, Math.round(m)));
-const pad = (n: number) => String(n).padStart(2, '0');
-const kindFor = (label: string): PomodoroKind => (label === '休息' ? 'break' : 'work');
-const halt = (e: { stopPropagation: () => void }) => e.stopPropagation();
-
-function fmt(ms: number, ceil = false): string {
-  const total = Math.max(0, ceil ? Math.ceil(ms / 1000) : Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+function snapMin(raw: number): { m: number; snapped: boolean } {
+  let best = RAIL_TICKS[0];
+  for (const t of RAIL_TICKS) if (Math.abs(t - raw) < Math.abs(best - raw)) best = t;
+  if (Math.abs(best - raw) <= Math.max(1.5, best * 0.06)) return { m: best, snapped: true };
+  return { m: clamp(Math.round(raw), 1, MAX_MIN), snapped: false };
 }
 
-function magnet(raw: number): { m: number; snapped: number | null } {
-  const near = SNAPS.find((s) => Math.abs(s - raw) <= (s >= 60 ? 2.5 : 1.2));
-  return near !== undefined ? { m: near, snapped: near } : { m: clampMin(raw), snapped: null };
+function fmt(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const h = Math.floor(s / 3600);
+  const mm = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(mm).padStart(2, '0')}:${ss}` : `${String(mm).padStart(2, '0')}:${ss}`;
 }
 
-function Whisper({ children, onClick, disabled, title }: { children: ReactNode; onClick: () => void; disabled?: boolean; title?: string }) {
-  return (
-    <button
-      type="button"
-      title={title}
-      disabled={disabled}
-      onPointerDown={halt}
-      onClick={onClick}
-      className="pointer-events-auto min-h-[40px] px-2.5 text-[12.5px] font-light tracking-[0.3em] text-white/45 transition-colors duration-500 hover:text-white/90 disabled:cursor-default disabled:text-white/18 disabled:hover:text-white/18"
-    >
-      {children}
-    </button>
-  );
+function readScene(): FocusSceneId {
+  const fromUrl = readFocusPreview()?.scene;
+  if (fromUrl) return fromUrl;
+  try {
+    const v = window.localStorage.getItem(SCENE_STORAGE_KEY);
+    if (isSceneId(v)) return v;
+  } catch {
+    /* storage unavailable */
+  }
+  return DEFAULT_SCENE;
 }
 
-export default function FocusView({ pomodoro, media, visible, ecoMode, pureFocus, onOpenMusic }: FocusViewProps) {
+interface Box {
+  w: number;
+  h: number;
+  narrow: boolean;
+  rowY: number;
+  railY: number;
+}
+
+function computeBox(w: number, h: number): Box {
+  const rowY = h - 88;
+  return { w, h, narrow: w < 480, rowY, railY: rowY - 54 };
+}
+
+export default function FocusView({ pomodoro: realPomodoro, media, visible, ecoMode, pureFocus, onOpenMusic }: FocusViewProps) {
+  const pomodoro = usePreviewPomodoro(realPomodoro);
+  const preview = useMemo(readFocusPreview, []);
+  const showUi = preview?.ui ?? true;
+
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const numRef = useRef<HTMLDivElement>(null);
-  const engineRef = useRef<SedimentEngine | null>(null);
-  const live = useRef(pomodoro);
-  live.current = pomodoro;
+  const railRef = useRef<HTMLDivElement>(null);
+  const rendererRef = useRef<FocusRenderer | null>(null);
+  const boxRef = useRef<Box | null>(null);
 
-  const [layout, setLayout] = useState<FocusLayout | null>(null);
-  const [reduced, setReduced] = useState(() => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [docHidden, setDocHidden] = useState(() => typeof document !== 'undefined' && document.hidden);
+  const [box, setBox] = useState<Box | null>(null);
+  const [sceneId, setSceneId] = useState<FocusSceneId>(readScene);
+  const activeId: FocusSceneId = sceneReady(sceneId) ? sceneId : DEFAULT_SCENE;
+  const scene = sceneDef(activeId);
+  const [sceneLive, setSceneLive] = useState(false);
   const [idleMode, setIdleMode] = useState<PomodoroMode>(pomodoro.mode);
-  const [dial, setDial] = useState<number | null>(null);
-  const [flipping, setFlipping] = useState(false);
+  const [scrubMin, setScrubMin] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [calm, setCalm] = useState(false);
+  /** 0 = clear, 1 = the field has sunk into the dark during a scene swap. */
+  const [veil, setVeil] = useState(0);
 
-  const modeRef = useRef<PomodoroMode>(idleMode);
-  const reducedRef = useRef(reduced);
-  const pureRef = useRef(pureFocus);
-  modeRef.current = idleMode;
-  reducedRef.current = reduced;
-  pureRef.current = pureFocus;
-  const dialRef = useRef<number | null>(null);
-  const gesture = useRef<Gesture | null>(null);
-  const wheelTimer = useRef<number | undefined>(undefined);
+  const status = pomodoro.status;
+  const mode: PomodoroMode = status === 'idle' ? idleMode : pomodoro.mode;
+  const label = pomodoro.label || '专注';
+  const presetMin = scrubMin ?? clamp(Math.round(pomodoro.totalMs / 60000), 1, MAX_MIN);
+  const idleCountdown = status === 'idle' && mode === 'countdown';
+  const sessions = pomodoro.todaySessions.length;
+  const todayMin = useMemo(
+    () => Math.round(pomodoro.todaySessions.reduce((a, s) => a + s.durationMs, 0) / 60000),
+    [pomodoro.todaySessions],
+  );
 
-  const presetMin = clampMin(pomodoro.totalMs > 0 ? pomodoro.totalMs / 60000 : 25);
-  const presetRef = useRef(presetMin);
-  presetRef.current = presetMin;
+  const pixel = activeId === 'eclipse';
+  const tone = TEXT[activeId];
 
-  const setDialBoth = useCallback((m: number | null) => {
-    dialRef.current = m;
-    setDial(m);
-  }, []);
+  const live = useRef({ pomodoro, mode, sessions });
+  live.current = { pomodoro, mode, sessions };
+  const anchor = useRef({ ms: pomodoro.elapsedMs, at: performance.now() });
+  useEffect(() => {
+    anchor.current = { ms: pomodoro.elapsedMs, at: performance.now() };
+  }, [pomodoro.elapsedMs, pomodoro.status]);
 
-  /* ── engine lifecycle ─────────────────────────────────── */
+  const ptr = useRef({ tx: 0, ty: 0 });
+  const scrubbing = useRef(false);
+  const scrubVal = useRef<number | null>(null);
+  const dpr = () => Math.min(window.devicePixelRatio || 1, 3);
+
+  /* ───────── scene lifecycle (fresh canvas per scene / eco) ───────── */
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return undefined;
-    const engine = new SedimentEngine(canvas);
-    engineRef.current = engine;
-    engine.setSessions(live.current.todaySessions);
+    const def = sceneDef(activeId);
+    setSceneLive(false);
+    if (!canvas || !def.create) return;
+    let r: FocusRenderer | null = null;
+    try {
+      r = def.create(canvas, { eco: ecoMode });
+    } catch (err) {
+      console.warn('[focus] scene init failed', err);
+      r = null;
+    }
+    rendererRef.current = r;
+    const b = boxRef.current;
+    if (r && b) r.resize(b.w, b.h, dpr());
     return () => {
-      engine.dispose();
-      engineRef.current = null;
+      r?.dispose();
+      if (rendererRef.current === r) rendererRef.current = null;
     };
-  }, []);
+  }, [activeId, ecoMode]);
 
+  /* ───────── layout ───────── */
   useEffect(() => {
     const root = rootRef.current;
-    if (!root) return undefined;
+    if (!root) return;
     const apply = () => {
-      const engine = engineRef.current;
-      const { width, height } = root.getBoundingClientRect();
-      if (!engine || width < 1 || height < 1) return;
-      const dpr = ecoMode ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-      setLayout(engine.resize(width, height, dpr, ecoMode));
+      const w = root.clientWidth;
+      const h = root.clientHeight;
+      if (!w || !h) return;
+      const b = computeBox(w, h);
+      boxRef.current = b;
+      setBox(b);
+      rendererRef.current?.resize(w, h, dpr());
     };
+    apply();
     const ro = new ResizeObserver(apply);
     ro.observe(root);
-    apply();
     return () => ro.disconnect();
-  }, [ecoMode]);
+  }, []);
 
+  /* ───────── single frame-capped rAF loop, paused when hidden ───────── */
   useEffect(() => {
-    engineRef.current?.setSessions(pomodoro.todaySessions);
-  }, [pomodoro.todaySessions]);
-
-  // The luminous stream is born just beneath the numerals.
-  useLayoutEffect(() => {
-    const num = numRef.current;
-    const root = rootRef.current;
-    if (!num || !root || !layout) return;
-    const r = num.getBoundingClientRect();
-    const top = root.getBoundingClientRect().top;
-    engineRef.current?.setStreamOrigin(r.bottom - top - layout.numSize * 0.04);
-  });
-
-  useEffect(() => {
+    if (!visible) return;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onMq = () => setReduced(mq.matches);
-    const onVis = () => setDocHidden(document.hidden);
-    mq.addEventListener('change', onMq);
+    const S = { p: 0, hours: 0, run: 0, pause: 0, finish: 0, idle: 1, sw: 0, n: 0, flow: 0, px: 0, py: 0, init: false };
+    let raf = 0;
+    let lastDraw = 0;
+    let lastEl = anchor.current.ms;
+    let shown = false;
+    const frame: SceneFrame = {
+      time: 0,
+      dt: 0,
+      status: 'idle',
+      mode: 'countdown',
+      progress: 0,
+      hours: 0,
+      idle: 1,
+      run: 0,
+      pause: 0,
+      finish: 0,
+      stopwatch: 0,
+      sessions: 0,
+      flow: 0,
+      px: 0,
+      py: 0,
+      eco: ecoMode,
+      reduced: false,
+    };
+
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop);
+      const { pomodoro: P, mode: M, sessions: n } = live.current;
+      const st = P.status;
+      const minGap = ecoMode ? 66 : st === 'paused' ? 49 : 32.5;
+      if (now - lastDraw < minGap) return;
+      const dt = lastDraw ? clamp((now - lastDraw) / 1000, 0, 0.1) : 0;
+      lastDraw = now;
+      const r = rendererRef.current;
+      if (!r) return;
+
+      const running = st === 'running';
+      const a = anchor.current;
+      let el = running ? a.ms + clamp(now - a.at, 0, 1000) : a.ms;
+      if (M === 'countdown' && P.totalMs > 0) el = Math.min(el, P.totalMs);
+      if (running) el = Math.max(el, lastEl);
+      lastEl = el;
+
+      const pTarget = st === 'finished' ? 1 : st === 'idle' || M !== 'countdown' ? 0 : P.totalMs > 0 ? clamp(el / P.totalMs, 0, 1) : 0;
+      const hTarget = M === 'stopwatch' && st !== 'idle' ? el / HOUR_MS : 0;
+      const swTarget = M === 'stopwatch' ? 1 : 0;
+      if (!S.init) {
+        S.p = pTarget;
+        S.hours = hTarget;
+        S.sw = swTarget;
+        S.n = n;
+        S.run = st === 'running' ? 1 : 0;
+        S.pause = st === 'paused' ? 1 : 0;
+        S.finish = st === 'finished' ? 1 : 0;
+        S.idle = st === 'idle' ? 1 : 0;
+        S.init = true;
+      } else {
+        // Live ticking follows tightly; jumps (reset, new session) glide over ~1.5 s.
+        const close = Math.abs(pTarget - S.p) < 0.01;
+        S.p = approach(S.p, pTarget, running && close ? 12 : 1.6, dt);
+        S.hours = approach(S.hours, hTarget, running && Math.abs(hTarget - S.hours) < 0.01 ? 12 : 1.6, dt);
+        S.sw = approach(S.sw, swTarget, 1.2, dt);
+        S.n = approach(S.n, n, 0.9, dt);
+        S.run = approach(S.run, st === 'running' ? 1 : 0, 1.4, dt);
+        S.pause = approach(S.pause, st === 'paused' ? 1 : 0, 1.1, dt);
+        S.finish = approach(S.finish, st === 'finished' ? 1 : 0, 0.8, dt);
+        S.idle = approach(S.idle, st === 'idle' ? 1 : 0, 1.4, dt);
+      }
+      S.flow += dt * (1 - S.pause);
+      S.px = approach(S.px, ptr.current.tx, 1.6, dt);
+      S.py = approach(S.py, ptr.current.ty, 1.6, dt);
+
+      frame.time = now / 1000;
+      frame.dt = dt;
+      frame.status = st;
+      frame.mode = M;
+      frame.progress = S.p;
+      frame.hours = S.hours;
+      frame.idle = S.idle;
+      frame.run = S.run;
+      frame.pause = S.pause;
+      frame.finish = S.finish;
+      frame.stopwatch = S.sw;
+      frame.sessions = S.n;
+      frame.flow = S.flow;
+      frame.px = S.px;
+      frame.py = S.py;
+      frame.reduced = mq.matches;
+      r.render(frame);
+      if (!shown) {
+        shown = true;
+        setSceneLive(true);
+      }
+    };
+    const start = () => {
+      if (raf || document.hidden) return;
+      lastDraw = 0;
+      raf = requestAnimationFrame(loop);
+    };
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    };
+    const onVis = () => (document.hidden ? stop() : start());
     document.addEventListener('visibilitychange', onVis);
+    start();
     return () => {
-      mq.removeEventListener('change', onMq);
+      stop();
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, []);
+  }, [visible, ecoMode, activeId]);
 
-  /* ── single rAF clock: paused when hidden; ~30fps in eco; elapsed interpolated between 250ms ticks ── */
+  /* ───────── calm: controls recede while a session runs ───────── */
+  const calmTimer = useRef(0);
+  const wake = useCallback(() => {
+    setCalm(false);
+    window.clearTimeout(calmTimer.current);
+    if (live.current.pomodoro.status === 'running') {
+      calmTimer.current = window.setTimeout(() => setCalm(true), CALM_AFTER_MS);
+    }
+  }, []);
   useEffect(() => {
-    if (!visible || docHidden) return undefined;
-    let raf = 0;
-    let last = performance.now();
-    let seenElapsed = live.current.elapsedMs;
-    let seenAt = last;
-    const minGap = ecoMode ? 1000 / 30 - 1 : 0;
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      if (now - last < minGap) return;
-      const dt = Math.min(0.1, (now - last) / 1000);
-      last = now;
-      const engine = engineRef.current;
-      if (!engine) return;
-      const p = live.current;
-      if (p.elapsedMs !== seenElapsed || p.status !== 'running') {
-        seenElapsed = p.elapsedMs;
-        seenAt = now;
+    wake();
+    return () => window.clearTimeout(calmTimer.current);
+  }, [status, wake]);
+  useEffect(() => {
+    if (editing) wake();
+  }, [editing, wake]);
+  const calmNow = calm && status === 'running' && !editing;
+
+  /* ───────── actions ───────── */
+  const startNow = () => {
+    if (mode === 'stopwatch') {
+      pomodoro.startStopwatch(label);
+      return;
+    }
+    const kind: PomodoroKind | undefined = label === '休息' ? 'break' : undefined;
+    pomodoro.start(presetMin, label, kind);
+  };
+  const toggleRun = () => {
+    if (status === 'idle') startNow();
+    else if (status === 'finished') pomodoro.dismiss();
+    else pomodoro.togglePause();
+  };
+  const toggleRef = useRef(toggleRun);
+  toggleRef.current = toggleRun;
+
+  /**
+   * Scene swap: sink the field into the dark (~150 ms), mount the next scene
+   * behind the veil, then let it rise. Cold start never touches this path, and
+   * reduced motion swaps instantly.
+   */
+  const veilHold = useRef(false);
+  const swapTimer = useRef(0);
+  const veilFallback = useRef(0);
+
+  const pickScene = (id: FocusSceneId) => {
+    if (!sceneReady(id) || id === sceneId) return;
+    const swap = () => {
+      setSceneId(id);
+      try {
+        window.localStorage.setItem(SCENE_STORAGE_KEY, id);
+      } catch {
+        /* storage unavailable */
       }
-      const running = p.status === 'running';
-      const active = running || p.status === 'paused';
-      let elapsed = running ? p.elapsedMs + Math.min(320, Math.max(0, now - seenAt)) : p.elapsedMs;
-      if (p.mode === 'countdown' && p.totalMs > 0) elapsed = Math.min(elapsed, p.totalMs);
-      const mode = p.status === 'idle' ? modeRef.current : p.mode;
-      const ghostMinutes =
-        mode !== 'countdown' ? null
-          : p.status === 'idle' ? dialRef.current ?? presetRef.current
-            : active ? p.totalMs / 60000 : null;
-      engine.frame({
-        dt,
-        status: p.status,
-        mode,
-        elapsedMs: elapsed,
-        totalMs: p.totalMs,
-        ghostMinutes,
-        dialing: dialRef.current !== null,
-        label: p.label,
-        needsAttention: p.needsAttention,
-        reduced: reducedRef.current,
-        pureFocus: pureRef.current,
-      });
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [visible, docHidden, ecoMode]);
+    window.clearTimeout(swapTimer.current);
+    window.clearTimeout(veilFallback.current);
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      swap();
+      return;
+    }
+    veilHold.current = true;
+    setVeil(1);
+    swapTimer.current = window.setTimeout(swap, 120);
+    // if the next scene never paints, never leave the field black
+    veilFallback.current = window.setTimeout(() => {
+      veilHold.current = false;
+      setVeil(0);
+    }, 620);
+  };
 
-  /* ── actions ──────────────────────────────────────────── */
-  const commitDial = useCallback((m: number) => {
-    live.current.setPresetMinutes(m);
-    setDialBoth(null);
-  }, [setDialBoth]);
-
-  const startNow = useCallback(() => {
-    const p = live.current;
-    const label = p.label || '专注';
-    if (modeRef.current === 'stopwatch') p.startStopwatch(label);
-    else p.start(dialRef.current ?? presetRef.current, label, kindFor(label));
-    setDialBoth(null);
-  }, [setDialBoth]);
-
-  const flip = useCallback(() => {
-    if (live.current.status !== 'idle') return;
-    setFlipping(true);
-    window.setTimeout(() => {
-      setIdleMode((m) => (m === 'countdown' ? 'stopwatch' : 'countdown'));
-      setFlipping(false);
-    }, reducedRef.current ? 0 : 260);
-  }, []);
-
-  // Desktop wheel pours / drains sand (non-passive so the shell never scrolls).
   useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return undefined;
+    if (!veilHold.current || !sceneLive) return;
+    veilHold.current = false;
+    const id = window.setTimeout(() => setVeil(0), 40);
+    return () => window.clearTimeout(id);
+  }, [sceneLive]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(swapTimer.current);
+      window.clearTimeout(veilFallback.current);
+    },
+    [],
+  );
+
+  /* Desktop: Space = start / pause / continue. */
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (e.code === 'Space' && !e.repeat) {
+        if (t && t.tagName === 'BUTTON') return;
+        e.preventDefault();
+        wake();
+        toggleRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [visible, wake]);
+
+  /* Desktop wheel scrub (idle countdown). */
+  useEffect(() => {
+    if (!visible || status !== 'idle' || mode !== 'countdown') return;
+    let timer = 0;
+    let cur: number | null = null;
     const onWheel = (e: WheelEvent) => {
-      if (live.current.status !== 'idle' || modeRef.current !== 'countdown') return;
+      if (e.target instanceof HTMLInputElement) return;
+      const d = e.deltaY || e.deltaX;
+      if (d === 0) return;
       e.preventDefault();
-      const step = (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 5 : 1);
-      const m = clampMin((dialRef.current ?? presetRef.current) + step);
-      setDialBoth(m);
-      window.clearTimeout(wheelTimer.current);
-      wheelTimer.current = window.setTimeout(() => commitDial(m), 650);
+      const base = cur ?? clamp(Math.round(live.current.pomodoro.totalMs / 60000), 1, MAX_MIN);
+      cur = clamp(base + (e.shiftKey ? 5 : 1) * (d < 0 ? 1 : -1), 1, MAX_MIN);
+      setScrubMin(cur);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (cur !== null) live.current.pomodoro.setPresetMinutes(cur);
+        cur = null;
+        setScrubMin(null);
+      }, 500);
     };
-    root.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
-      root.removeEventListener('wheel', onWheel);
-      window.clearTimeout(wheelTimer.current);
+      window.removeEventListener('wheel', onWheel);
+      window.clearTimeout(timer);
     };
-  }, [commitDial, setDialBoth]);
+  }, [visible, status, mode]);
 
-  /* ── gesture surface: vertical drag = pour, horizontal swipe = invert, tap = start/pause ── */
-  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (editing) return;
+  /* Pointer: gentle parallax (mouse hover / touch drag) + wake controls. */
+  const onRootMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const b = boxRef.current;
+    if (!b) return;
+    if (e.pointerType === 'mouse' || e.buttons) {
+      ptr.current.tx = clamp((e.clientX / b.w) * 2 - 1, -1, 1);
+      ptr.current.ty = clamp((e.clientY / b.h) * 2 - 1, -1, 1);
+    }
+    if (e.pointerType === 'mouse' && calm) wake();
+  };
+  const onRootDown = () => wake();
+  const onRootUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse') ptr.current = { tx: 0, ty: 0 };
+  };
+
+  /* Duration rail. */
+  const scrubFrom = (clientX: number) => {
+    const r = railRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const { m, snapped } = snapMin(tToMin((clientX - r.left) / Math.max(1, r.width)));
+    if (m !== scrubVal.current && snapped) navigator.vibrate?.(8);
+    scrubVal.current = m;
+    setScrubMin(m);
+  };
+  const onRailDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    gesture.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), kind: 'none', from: dialRef.current ?? presetRef.current, snap: null };
+    scrubbing.current = true;
+    scrubFrom(e.clientX);
+  };
+  const onRailEnd = () => {
+    if (!scrubbing.current) return;
+    scrubbing.current = false;
+    if (scrubVal.current !== null) pomodoro.setPresetMinutes(scrubVal.current);
+    scrubVal.current = null;
+    setScrubMin(null);
   };
 
-  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const g = gesture.current;
-    if (!g || g.id !== e.pointerId) return;
-    const dx = e.clientX - g.x0;
-    const dy = e.clientY - g.y0;
-    const canDial = live.current.status === 'idle' && modeRef.current === 'countdown';
-    if (canDial && (g.kind === 'dial' || (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)))) {
-      g.kind = 'dial';
-      const { m, snapped } = magnet(g.from - dy / 3.2);
-      if (snapped !== null && snapped !== g.snap) navigator.vibrate?.(8);
-      g.snap = snapped;
-      if (m !== dialRef.current) setDialBoth(m);
-    }
-  };
-
-  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const g = gesture.current;
-    gesture.current = null;
-    if (!g || g.id !== e.pointerId) return;
-    const dx = e.clientX - g.x0;
-    const dy = e.clientY - g.y0;
-    const p = live.current;
-    if (g.kind === 'dial') {
-      commitDial(dialRef.current ?? g.from);
-      return;
-    }
-    if (p.status === 'idle' && Math.abs(dx) > 56 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
-      flip();
-      return;
-    }
-    if (Math.hypot(dx, dy) < 10 && performance.now() - g.t0 < 320) {
-      if (p.status === 'idle') startNow();
-      else if (p.status === 'finished') p.dismiss();
-      else p.togglePause();
-    }
-  };
-
-  const commitLabel = (value: string) => {
-    pomodoro.setLabel(value.trim() || '专注');
+  const commitLabel = (v: string) => {
+    const t = v.trim();
+    if (t) pomodoro.setLabel(t);
     setEditing(false);
   };
 
-  /* ── derived view ─────────────────────────────────────── */
-  const { status } = pomodoro;
-  const mode: PomodoroMode = status === 'idle' ? idleMode : pomodoro.mode;
-  const mineral = mineralFor(pomodoro.label, mode);
-  const glow = rgba(mineral.glow, 1);
-  const running = status === 'running';
-  const paused = status === 'paused';
-  const active = running || paused;
-  const finished = status === 'finished';
-  const timeText =
-    status === 'idle'
-      ? mode === 'stopwatch' ? '00:00' : fmt((dial ?? presetMin) * 60000)
-      : mode === 'stopwatch' ? fmt(pomodoro.elapsedMs) : fmt(pomodoro.remainingMs, true);
-  const parts = timeText.split(':');
-  const numSize = (layout?.numSize ?? 120) * (timeText.length > 5 ? 0.78 : 1);
-  const showMusic = !pureFocus && media.isAvailable && Boolean(media.title);
-  const gap = layout?.portrait ? 76 : 88;
+  /* ───────── readout strings ───────── */
+  const remainingSec = Math.ceil(Math.max(0, pomodoro.totalMs - pomodoro.elapsedMs) / 1000);
+  const readout =
+    status === 'finished'
+      ? fmt(pomodoro.totalMs / 1000)
+      : mode === 'countdown'
+        ? fmt(status === 'idle' ? presetMin * 60 : remainingSec)
+        : fmt(pomodoro.elapsedMs / 1000);
+  const stateWord =
+    status === 'finished'
+      ? '已完成'
+      : status === 'paused'
+        ? '已暂停'
+        : status === 'idle'
+          ? mode === 'stopwatch'
+            ? '正计时'
+            : '倒计时'
+          : mode === 'stopwatch'
+            ? '已专注'
+            : '剩余';
+  const amb = scene.ambient;
+  const ambientLine =
+    status === 'finished'
+      ? amb?.finished ?? '日出 · 这一段完成了'
+      : status === 'paused'
+        ? amb?.paused ?? '风停了 · 海面静止'
+        : status === 'running'
+          ? mode === 'stopwatch'
+            ? amb?.stopwatch ?? '夜海 · 月在升起'
+            : amb?.running ?? '黎明在靠近'
+          : '';
+
+  const narrow = box?.narrow ?? false;
+  const topY = narrow ? 64 : 14;
+  const showSwitcher = !pureFocus && showUi;
+  const chipVisible = !pureFocus && media.isAvailable && Boolean(media.title);
+  const fade = 'transition-opacity duration-[900ms] ease-[cubic-bezier(0.22,1,0.36,1)]';
+  const extraHour =
+    mode === 'stopwatch' && status !== 'idle' && pomodoro.elapsedMs >= HOUR_MS
+      ? Math.floor(pomodoro.elapsedMs / HOUR_MS) + 1
+      : null;
 
   return (
     <div
       ref={rootRef}
-      data-cover-gesture="true"
-      className="relative h-full w-full touch-none select-none overflow-hidden"
-      style={{ cursor: status === 'idle' && mode === 'countdown' ? 'ns-resize' : 'default' }}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={() => {
-        const g = gesture.current;
-        gesture.current = null;
-        if (g?.kind === 'dial') commitDial(dialRef.current ?? g.from);
-      }}
+      className="relative h-full w-full select-none overflow-hidden"
+      style={{ background: scene.backdrop }}
+      onPointerMove={onRootMove}
+      onPointerDown={onRootDown}
+      onPointerUp={onRootUp}
+      onPointerCancel={onRootUp}
+      onPointerLeave={() => (ptr.current = { tx: 0, ty: 0 })}
     >
-      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" aria-hidden="true" />
+      <canvas
+        key={`${activeId}-${ecoMode ? 'eco' : 'hq'}`}
+        ref={canvasRef}
+        aria-hidden
+        className={`pointer-events-none absolute inset-0 h-full w-full transition-opacity ease-out ${
+          veil > 0 ? 'duration-0' : 'duration-[1200ms]'
+        } ${sceneLive ? 'opacity-100' : 'opacity-0'}`}
+      />
+      {/* Legibility scrims — soft, static. */}
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-[34%] bg-gradient-to-t from-black/40 via-black/12 to-transparent" />
+      <div aria-hidden className="pointer-events-none absolute left-0 top-0 h-[200px] w-[380px] max-w-[85%] bg-[radial-gradient(ellipse_at_top_left,rgba(0,0,0,0.36),transparent_70%)]" />
+      {/* Scene-swap veil: the field sinks into the dark, then the next scene rises. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-10 bg-[#0b0807] transition-opacity duration-[150ms] ease-out"
+        style={{ opacity: veil }}
+      />
 
-      {layout && (
-        <div className="pointer-events-none absolute inset-x-0 flex flex-col items-center" style={{ top: layout.blockTop }}>
-          {/* whisper line: scene label · mode */}
-          <div className="flex h-10 items-center gap-1 text-[13px] font-light">
-            {editing ? (
-              <input
-                autoFocus
-                value={draft}
-                maxLength={16}
-                aria-label="场景名称"
-                onPointerDown={halt}
-                onChange={(e) => setDraft(e.target.value)}
-                onBlur={() => commitLabel(draft)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') commitLabel(draft);
-                  if (e.key === 'Escape') setEditing(false);
-                }}
-                className="pointer-events-auto w-[9em] bg-transparent text-center tracking-[0.34em] text-white/90 outline-none focus-visible:outline-none"
-                style={{ caretColor: glow, textShadow: `0 0 18px ${rgba(mineral.glow, 0.45)}` }}
-              />
-            ) : (
+      {showUi && (
+        <>
+          {/* Readout — the precise time lives in the corner, never in the scene.
+              Width is capped so long song titles never cross the obelisk's tip. */}
+          <div
+            className={`absolute left-5 z-20 flex flex-col ${narrow ? 'max-w-[72%]' : 'max-w-[min(250px,40%)]'} ${fade} ${calmNow ? 'opacity-55' : 'opacity-100'}`}
+            style={{ top: topY, textShadow: pixel ? '0 1px 10px rgba(0,0,0,0.5)' : '0 1px 10px rgba(0,0,0,0.38)' }}
+          >
+            <FocusDigits value={readout} scene={activeId} status={status} mode={mode} />
+            {!editing ? (
               <button
                 type="button"
-                onPointerDown={halt}
+                aria-label="编辑专注标签"
                 onClick={() => {
-                  setDraft(pomodoro.label || '专注');
+                  setDraft(pomodoro.label);
                   setEditing(true);
                 }}
-                title="轻触更换场景或自定义"
-                className="pointer-events-auto flex min-h-[40px] items-center gap-2.5 px-2 tracking-[0.34em] text-white/72 transition-colors duration-500 hover:text-white"
+                className={`-ml-1 mt-2 flex min-h-[28px] items-center self-start truncate px-1 text-left text-[11px] tracking-[0.24em] transition-colors ${tone.label}`}
               >
-                <span
-                  aria-hidden
-                  className={`h-[5px] w-[5px] rounded-full ${running && !reduced ? 'ad-breathe-dot' : ''}`}
-                  style={{ background: glow, boxShadow: `0 0 10px 1px ${rgba(mineral.glow, 0.7)}`, transition: `background 1.2s ${EASE}` }}
-                />
-                {pomodoro.label || '专注'}
+                {label}
+                <SceneDot scene={activeId} className="mx-2 opacity-80" />
+                <span className={status === 'paused' || status === 'finished' ? tone.state : ''}>{stateWord}</span>
               </button>
-            )}
-            <span aria-hidden className="text-white/20">·</span>
-            {finished ? (
-              <span className="px-2 tracking-[0.34em]" style={{ color: glow }}>一层沉积已成</span>
-            ) : active ? (
-              <span className="px-2 tracking-[0.34em] text-white/34">
-                {paused ? '悬停' : mode === 'stopwatch' ? '心流' : mineral.zh}
-              </span>
             ) : (
-              <button
-                type="button"
-                onPointerDown={halt}
-                onClick={flip}
-                aria-label="切换倒计时与正向计时"
-                className="pointer-events-auto min-h-[40px] px-2 tracking-[0.34em] text-white/38 transition-colors duration-500 hover:text-white/85"
-              >
-                {mode === 'countdown' ? '倒计时' : '正向计时 ∞'}
-                <span className="ml-1.5 text-white/22">⇄</span>
-              </button>
-            )}
-          </div>
-
-          {/* numerals — ClockView's ultra-light silver */}
-          <div
-            ref={numRef}
-            role="timer"
-            aria-label={timeText}
-            className="flex items-center font-extralight leading-none tabular-nums tracking-[-0.045em]"
-            style={{
-              height: layout.numSize,
-              fontSize: numSize,
-              fontFeatureSettings: '"tnum" 1, "ss01" 1',
-              opacity: flipping ? 0 : paused ? 0.5 : 1,
-              transform: `translate3d(0,${flipping ? 8 : 0}px,0) scale(${dial !== null ? 1.025 : 1})`,
-              filter: finished ? `drop-shadow(0 0 30px ${rgba(mineral.glow, 0.42)})` : dial !== null ? `drop-shadow(0 0 22px ${rgba(mineral.glow, 0.28)})` : 'none',
-              transition: reduced ? 'none' : `opacity 420ms ${EASE}, transform 520ms ${EASE}, filter 900ms ${EASE}`,
-            }}
-          >
-            {parts.map((part, i) => (
-              <span key={i} className="flex items-center">
-                {i > 0 && (
-                  <span
-                    aria-hidden
-                    className={`ad-silver mx-[0.02em] -translate-y-[0.06em] ${running && !reduced ? 'ad-colon' : ''}`}
-                    style={{ fontSize: '0.82em', opacity: running ? undefined : 0.55 }}
-                  >
-                    :
-                  </span>
-                )}
-                <span className="ad-silver">{part}</span>
-              </span>
-            ))}
-          </div>
-
-          {/* quiet controls flanking the falling stream */}
-          {editing ? (
-            <div className="pointer-events-auto mt-1 flex max-w-[92vw] flex-wrap items-center justify-center" onPointerDown={halt}>
-              {SCENE_LABELS.map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
+              <div className="mt-1 flex w-[min(300px,72vw)] flex-col gap-0.5">
+                <input
+                  autoFocus
+                  value={draft}
+                  maxLength={16}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onBlur={() => commitLabel(draft)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitLabel(draft);
+                    if (e.key === 'Escape') setEditing(false);
                   }}
-                  onClick={() => commitLabel(w)}
-                  className="min-h-[40px] px-2.5 text-[12.5px] font-light tracking-[0.3em] transition-colors duration-500 hover:text-white/95"
-                  style={{ color: w === pomodoro.label ? glow : 'rgba(255,255,255,0.42)' }}
-                >
-                  {w}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="mt-1 flex h-10 items-center">
-              <div className="flex flex-1 justify-end">
-                {status === 'idle' && <Whisper onClick={startNow}>开始</Whisper>}
-                {active && <Whisper onClick={pomodoro.togglePause}>{running ? '暂停' : '继续'}</Whisper>}
-                {finished && (
-                  <Whisper onClick={() => { pomodoro.dismiss(); startNow(); }}>再沉积一层</Whisper>
-                )}
-              </div>
-              <div style={{ width: gap }} aria-hidden />
-              <div className="flex flex-1 justify-start">
-                {status === 'idle' && !pureFocus && (
-                  <span className="whitespace-nowrap px-2.5 text-[11.5px] font-light tracking-[0.26em] text-white/24">
-                    {mode === 'countdown' ? '拖动灌沙 · 横滑翻转' : '横滑翻转'}
-                  </span>
-                )}
-                {active && (
-                  <>
-                    <Whisper
-                      disabled={pomodoro.elapsedMs < 60_000}
-                      title={pomodoro.elapsedMs < 60_000 ? '满一分钟即可收存为地层' : '把这段时间沉积为今日的一层'}
-                      onClick={pomodoro.finishSession}
+                  className="w-full border-b border-white/15 bg-transparent pb-1 text-[13px] tracking-[0.25em] text-white/85 caret-white/60 outline-none placeholder:text-white/25"
+                  placeholder="此刻在做什么"
+                />
+                <div className="-ml-2 flex flex-wrap items-center text-[11px] tracking-[0.25em] text-white/45">
+                  {LABEL_PRESETS.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitLabel(p)}
+                      className="min-h-[36px] px-2 transition-colors hover:text-white/85"
                     >
-                      收存
-                    </Whisper>
-                    <Whisper onClick={pomodoro.reset}>重置</Whisper>
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {!editing && (
+              <div className={`mt-1 flex items-center text-[10px] tracking-[0.18em] ${tone.today}`}>
+                <span>今日 {sessions} 段</span>
+                {todayMin > 0 && (
+                  <>
+                    <SceneDot scene={activeId} className="mx-1.5 opacity-70" />
+                    <span>{todayMin} 分钟</span>
                   </>
                 )}
-                {finished && <Whisper onClick={pomodoro.dismiss}>好</Whisper>}
+                {extraHour !== null && (
+                  <>
+                    <SceneDot scene={activeId} className="mx-1.5 opacity-70" />
+                    <span>第 {extraHour} 小时</span>
+                  </>
+                )}
+              </div>
+            )}
+            {!editing && ambientLine && (
+              <div className={`mt-2 text-[10px] tracking-[0.3em] ${tone.ambient} ${fade} ${calmNow ? 'opacity-0' : ''}`}>
+                {ambientLine}
+              </div>
+            )}
+            {!editing && chipVisible && (
+              <button
+                type="button"
+                onClick={onOpenMusic}
+                className={`-ml-1 mt-1 flex min-h-[32px] max-w-full items-center gap-2 self-start truncate px-1 text-[10px] tracking-[0.16em] transition-colors ${tone.music} ${fade} ${calmNow ? 'opacity-0' : ''}`}
+              >
+                <span className={media.isPlaying ? tone.musicOn : ''}>♪</span>
+                <span className="truncate">{media.artist ? `${media.title} · ${media.artist}` : media.title}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Scene switcher — quiet, top-right (drops cleanly below wide DynamicIsland on portrait/narrow screens). */}
+          {showSwitcher && (
+            <div
+              className={`absolute right-3 z-20 ${fade} ${calmNow ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
+              style={{ top: (box?.w ?? 930) < 700 ? Math.max(60, topY - 4) : 8 }}
+            >
+              <SceneSwitch active={activeId} onPick={pickScene} />
+            </div>
+          )}
+
+          {/* Duration rail (idle countdown). */}
+          {box && idleCountdown && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute left-1/2 z-20 w-[min(400px,78vw)] -translate-x-1/2 -translate-y-1/2"
+              style={{ top: box.railY }}
+            >
+              <div
+                ref={railRef}
+                onPointerDown={onRailDown}
+                onPointerMove={(e) => scrubbing.current && scrubFrom(e.clientX)}
+                onPointerUp={onRailEnd}
+                onPointerCancel={onRailEnd}
+                className="relative h-11 w-full cursor-ew-resize touch-none"
+                role="slider"
+                tabIndex={0}
+                aria-label="专注时长（分钟）"
+                aria-valuemin={1}
+                aria-valuemax={MAX_MIN}
+                aria-valuenow={presetMin}
+                onKeyDown={(e) => {
+                  const step = e.shiftKey ? 5 : 1;
+                  if (e.key === 'ArrowRight' || e.key === 'ArrowUp') pomodoro.setPresetMinutes(clamp(presetMin + step, 1, MAX_MIN));
+                  else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') pomodoro.setPresetMinutes(clamp(presetMin - step, 1, MAX_MIN));
+                  else return;
+                  e.preventDefault();
+                }}
+              >
+                <div
+                  aria-hidden
+                  className={`absolute inset-x-0 top-1/2 h-px -translate-y-1/2 ${pixel ? 'bg-[rgba(240,164,74,0.16)]' : 'bg-white/12'}`}
+                />
+                <div
+                  aria-hidden
+                  className={`absolute left-0 top-1/2 -translate-y-1/2 ${pixel ? 'h-[2px] bg-[rgba(255,212,154,0.5)]' : 'h-px bg-white/45'}`}
+                  style={{ width: `${minToT(presetMin) * 100}%` }}
+                />
+                {RAIL_TICKS.map((t) => {
+                  const on = t <= presetMin;
+                  const hot = t === presetMin;
+                  return (
+                    <div key={t}>
+                      {pixel ? (
+                        <div
+                          aria-hidden
+                          className={`absolute top-1/2 h-[3px] w-[3px] -translate-x-1/2 -translate-y-1/2 ${
+                            hot ? 'bg-[#ffd49a]' : on ? 'bg-[rgba(240,164,74,0.46)]' : 'bg-[rgba(240,164,74,0.2)]'
+                          }`}
+                          style={{ left: `${minToT(t) * 100}%` }}
+                        />
+                      ) : (
+                        <div
+                          aria-hidden
+                          className={`absolute top-1/2 w-px -translate-x-1/2 -translate-y-1/2 ${
+                            hot ? 'h-2.5 bg-white/60' : on ? 'h-2 bg-white/32' : 'h-2 bg-white/18'
+                          }`}
+                          style={{ left: `${minToT(t) * 100}%` }}
+                        />
+                      )}
+                      <div
+                        aria-hidden
+                        className={`absolute top-1/2 -translate-x-1/2 translate-y-[7px] whitespace-nowrap text-[9px] ${
+                          pixel ? 'font-mono tracking-[0.06em]' : 'tracking-[0.04em]'
+                        } ${
+                          hot
+                            ? pixel
+                              ? 'text-[rgba(255,214,164,0.92)]'
+                              : 'text-white/72'
+                            : pixel
+                              ? 'text-[rgba(214,190,164,0.32)]'
+                              : 'text-white/26'
+                        }`}
+                        style={{ left: `${minToT(t) * 100}%` }}
+                      >
+                        {t}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div
+                  aria-hidden
+                  className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 transition-transform duration-300 ease-out ${
+                    pixel ? 'h-[7px] w-[7px] bg-[#ffd49a]' : 'h-[9px] w-[9px] rounded-full bg-white/85'
+                  } ${scrubMin !== null ? 'scale-[1.4]' : ''}`}
+                  style={{
+                    left: `${minToT(presetMin) * 100}%`,
+                    boxShadow: pixel
+                      ? '0 0 0 1px rgba(240,164,74,0.4), 0 0 12px rgba(240,164,74,0.35)'
+                      : '0 0 14px rgba(255,255,255,0.32)',
+                  }}
+                />
               </div>
             </div>
           )}
-        </div>
-      )}
 
-      {/* now-playing whisper */}
-      <div
-        inert={!showMusic}
-        className="absolute bottom-[76px] left-6 max-w-[44vw]"
-        style={{ opacity: showMusic ? 1 : 0, transition: `opacity 900ms ${EASE}`, pointerEvents: showMusic ? 'auto' : 'none' }}
-      >
-        <button
-          type="button"
-          onPointerDown={halt}
-          onClick={onOpenMusic}
-          className="flex min-h-[40px] max-w-full items-center gap-2 truncate text-[11.5px] font-light tracking-[0.16em] text-white/34 transition-colors duration-500 hover:text-white/80"
-        >
-          <span aria-hidden className={media.isPlaying && !reduced ? 'ad-breathe-dot' : ''}>♪</span>
-          <span className="truncate">
-            {media.title}
-            {media.artist ? <span className="text-white/22"> — {media.artist}</span> : null}
-          </span>
-        </button>
-      </div>
+          {/* Control row. */}
+          {box && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`absolute left-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center whitespace-nowrap ${fade} ${
+                calmNow ? 'pointer-events-none opacity-0' : status === 'paused' ? 'opacity-90' : 'opacity-100'
+              }`}
+              style={{ top: box.rowY }}
+            >
+              {status === 'idle' && (
+                <>
+                  <SceneButton
+                    scene={activeId}
+                    kind={idleMode === 'countdown' ? 'strong' : 'plain'}
+                    underline={idleMode === 'countdown' ? 'solid' : 'none'}
+                    aria-pressed={idleMode === 'countdown'}
+                    onClick={() => setIdleMode('countdown')}
+                  >
+                    倒计时
+                  </SceneButton>
+                  <SceneSlash scene={activeId} />
+                  <SceneButton
+                    scene={activeId}
+                    kind={idleMode === 'stopwatch' ? 'strong' : 'plain'}
+                    underline={idleMode === 'stopwatch' ? 'solid' : 'none'}
+                    aria-pressed={idleMode === 'stopwatch'}
+                    onClick={() => setIdleMode('stopwatch')}
+                  >
+                    正计时
+                  </SceneButton>
+                  <SceneRule scene={activeId} />
+                  <SceneButton scene={activeId} kind="strong" underline="solid" onClick={startNow}>
+                    开始
+                  </SceneButton>
+                </>
+              )}
+              {(status === 'running' || status === 'paused') && (
+                <>
+                  <SceneButton
+                    scene={activeId}
+                    kind="strong"
+                    underline={status === 'paused' ? 'dashed' : 'solid'}
+                    pulse={status === 'running'}
+                    onClick={pomodoro.togglePause}
+                  >
+                    {status === 'running' ? '暂停' : '继续'}
+                  </SceneButton>
+                  <SceneDot scene={activeId} className="mx-2.5" />
+                  <SceneButton
+                    scene={activeId}
+                    title="结束并记入今日（满 1 分钟）"
+                    disabled={pomodoro.elapsedMs < 60_000}
+                    onClick={pomodoro.finishSession}
+                  >
+                    结束
+                  </SceneButton>
+                  <SceneDot scene={activeId} className="mx-2.5" />
+                  <SceneButton scene={activeId} onClick={pomodoro.reset}>
+                    重置
+                  </SceneButton>
+                </>
+              )}
+              {status === 'finished' && (
+                <>
+                  <SceneButton scene={activeId} underline="solid" onClick={startNow}>
+                    再来一轮
+                  </SceneButton>
+                  <SceneDot scene={activeId} className="mx-2.5" />
+                  <SceneButton scene={activeId} kind="strong" underline="solid" pulse onClick={pomodoro.dismiss}>
+                    好
+                  </SceneButton>
+                </>
+              )}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

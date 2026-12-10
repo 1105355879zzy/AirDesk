@@ -120,6 +120,10 @@ export default function App() {
   } = useAirDesk();
   const reportFocus = useCallback((minutes: number) => sendCommand({ type: 'pomodoro_completed', minutes }), [sendCommand]);
   const pomodoro = usePomodoro(reportFocus);
+  // `?focusPreview=sea|eclipse` deep-links straight to the Focus page (visual review / tablet bookmark).
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has('focusPreview')) setViewMode('focus');
+  }, [setViewMode]);
   const [dailyOpen, setDailyOpen] = useState(false);
   const showDaily = dailyOpen && Boolean(snapshot.daily) && !pureFocus && !lanAuthRequired;
   const openDaily = () => setDailyOpen(true);
