@@ -44,7 +44,7 @@ function useClock(): Date {
 
 export default function ClockView({ media, weather, daily, onOpenDaily, showNowPlaying, onOpenMusic }: ClockViewProps) {
   const now = useClock();
-  const WeatherIcon = weather ? WEATHER_ICONS[weather.condition] : Sun;
+  const WeatherIcon = (weather && WEATHER_ICONS[weather.condition]) || Sun;
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   const dateLine = `${now.getMonth() + 1}月${now.getDate()}日 · ${WEEKDAYS[now.getDay()]}`;

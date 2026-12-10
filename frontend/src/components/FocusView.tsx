@@ -85,7 +85,12 @@ export default function FocusView({ pomodoro: realPomodoro, media, visible, ecoM
   const [sceneId, setSceneId] = useState<FocusSceneId>(readScene);
   const activeId: FocusSceneId = sceneReady(sceneId) ? sceneId : DEFAULT_SCENE;
   const scene = sceneDef(activeId);
+  const [activated, setActivated] = useState(visible);
   const [sceneLive, setSceneLive] = useState(false);
+
+  useEffect(() => {
+    if (visible) setActivated(true);
+  }, [visible]);
   const [idleMode, setIdleMode] = useState<PomodoroMode>(pomodoro.mode);
   const [scrubMin, setScrubMin] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
@@ -120,27 +125,47 @@ export default function FocusView({ pomodoro: realPomodoro, media, visible, ecoM
   const scrubVal = useRef<number | null>(null);
   const dpr = () => Math.min(window.devicePixelRatio || 1, 3);
 
-  /* ───────── scene lifecycle (fresh canvas per scene / eco) ───────── */
+  /* ───────── scene lifecycle (fresh canvas per scene / eco, lazy until first visible) ───────── */
   useEffect(() => {
     const canvas = canvasRef.current;
     const def = sceneDef(activeId);
     setSceneLive(false);
-    if (!canvas || !def.create) return;
+    if (!activated || !canvas || (!def.create && !def.load)) return;
+    let cancelled = false;
     let r: FocusRenderer | null = null;
-    try {
-      r = def.create(canvas, { eco: ecoMode });
-    } catch (err) {
-      console.warn('[focus] scene init failed', err);
-      r = null;
+    const initWith = (factory: NonNullable<typeof def.create>) => {
+      if (cancelled) return;
+      try {
+        r = factory(canvas, { eco: ecoMode });
+      } catch (err) {
+        console.warn('[focus] scene init failed', err);
+        r = null;
+      }
+      if (cancelled) {
+        r?.dispose();
+        r = null;
+        return;
+      }
+      rendererRef.current = r;
+      const b = boxRef.current;
+      if (r && b) r.resize(b.w, b.h, dpr());
+    };
+    if (def.create) {
+      initWith(def.create);
+    } else if (def.load) {
+      def
+        .load()
+        .then(initWith)
+        .catch((err) => {
+          if (!cancelled) console.warn('[focus] scene load failed', err);
+        });
     }
-    rendererRef.current = r;
-    const b = boxRef.current;
-    if (r && b) r.resize(b.w, b.h, dpr());
     return () => {
+      cancelled = true;
       r?.dispose();
       if (rendererRef.current === r) rendererRef.current = null;
     };
-  }, [activeId, ecoMode]);
+  }, [activated, activeId, ecoMode]);
 
   /* ───────── layout ───────── */
   useEffect(() => {

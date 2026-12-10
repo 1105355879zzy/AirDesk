@@ -50,6 +50,8 @@ export interface SceneCreateOptions {
   eco: boolean;
 }
 
+export type SceneFactory = (canvas: HTMLCanvasElement, opts: SceneCreateOptions) => FocusRenderer | null;
+
 export interface FocusSceneDef {
   id: FocusSceneId;
   /** Short name for the switcher. */
@@ -60,8 +62,10 @@ export interface FocusSceneDef {
   backdrop: string;
   /** Quiet one-line captions under the readout (falls back to FocusView defaults). */
   ambient?: SceneAmbient;
-  /** Absent → scene not wired yet (switcher shows it disabled). */
-  create?: (canvas: HTMLCanvasElement, opts: SceneCreateOptions) => FocusRenderer | null;
+  /** Absent (together with `load`) → scene not wired yet (switcher shows it disabled). */
+  create?: SceneFactory;
+  /** Lazy scene loader for heavy optional renderers (keeps default scene chunk lean & offline). */
+  load?: () => Promise<SceneFactory>;
 }
 
 export interface SceneAmbient {

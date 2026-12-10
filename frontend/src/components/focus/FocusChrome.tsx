@@ -13,7 +13,7 @@
  */
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import type { FocusSceneId } from './types';
-import { SCENES } from './scenes';
+import { SCENES, sceneReady } from './scenes';
 
 type Kind = 'plain' | 'strong';
 
@@ -169,7 +169,7 @@ export function SceneSwitch({ active, onPick }: SceneSwitchProps) {
       className={`flex items-center text-[11px] ${eclipse ? 'tracking-[0.34em]' : 'tracking-[0.3em]'}`}
     >
       {SCENES.map((s, i) => {
-        const ready = Boolean(s.create);
+        const ready = sceneReady(s.id);
         const on = s.id === active;
         return (
           <span key={s.id} className="flex items-center">

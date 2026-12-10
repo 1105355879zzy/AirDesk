@@ -5,8 +5,11 @@
  * `XXX_BACKDROP`, plus one entry below. Nothing in FocusView needs to change.
  */
 import type { FocusSceneDef, FocusSceneId } from './types';
-import { createSeaScene, SEA_BACKDROP } from './sea/seaScene';
 import { createEclipseScene, ECLIPSE_BACKDROP } from './eclipse/eclipseScene';
+
+/** CSS stand-in (first paint / chunk loading / no WebGL): matches seaScene.ts SEA_BACKDROP. */
+const SEA_BACKDROP =
+  'linear-gradient(180deg, #111922 0%, #1c2632 36%, #3b4755 56.5%, #9a917a 59.85%, #384350 60.15%, #1b232e 78%, #0c1118 100%)';
 
 export const SCENES: FocusSceneDef[] = [
   {
@@ -27,7 +30,7 @@ export const SCENES: FocusSceneDef[] = [
     name: '浅海',
     title: '无尽浅海与孤碑',
     backdrop: SEA_BACKDROP,
-    create: createSeaScene,
+    load: () => import('./sea/seaScene').then((m) => m.createSeaScene),
   },
 ];
 
@@ -44,5 +47,6 @@ export function sceneDef(id: FocusSceneId): FocusSceneDef {
 }
 
 export function sceneReady(id: FocusSceneId): boolean {
-  return Boolean(sceneDef(id).create);
+  const def = sceneDef(id);
+  return Boolean(def.create || def.load);
 }
