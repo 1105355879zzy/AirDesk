@@ -8,16 +8,14 @@ import type { FocusSyncNotice } from '../hooks/usePomodoro';
 import ActivityWeek, { weeklyReadings, type WeekMetric } from './ActivityWeek';
 import { CoverStamp } from './SongLink';
 import { dayRecord, inRecentWeek } from './dayRecord';
+import { hasDailyActivity } from './dailyPresence';
+export { hasDailyActivity } from './dailyPresence';
 import type { DailySummary, MediaState } from '../types/airdesk';
 
 const PROVIDER_NAMES = new Map([
   ['antigravity', 'Antigravity'], ['codex', 'Codex'], ['claude', 'Claude Code'], ['custom', 'Agent'],
 ]);
 const EMPTY_MESSAGE = '听首歌、完成一次专注或等 AI 完工，今天的足迹就会出现在这里。';
-
-export function hasDailyActivity(daily?: DailySummary | null): boolean {
-  return Boolean(daily && (daily.songsPlayed > 0 || daily.listeningMinutes > 0 || daily.aiCompleted > 0 || daily.focusMinutes > 0));
-}
 
 function getCardDetails(daily: DailySummary, past?: string | null, archived = false) {
   const providers = Object.entries(daily.aiByProvider).map(([id, count]) => `${PROVIDER_NAMES.get(id) ?? id} ×${count}`);

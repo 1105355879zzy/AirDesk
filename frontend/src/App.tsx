@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { withDemoSessions } from './demo/staticDemoEngine';
 import { useAirDesk, useFocusSync, useStoredBoolean } from './hooks/useAirDesk';
 import { loadSignals, type MetricId, type OpenHistory } from './hooks/systemHistory';
@@ -11,13 +11,10 @@ import { localDateKey } from './hooks/focusJournal';
 import FluidAmbient from './components/FluidAmbient';
 import DynamicIsland from './components/DynamicIsland';
 import ClockView from './components/ClockView';
-import CalendarView from './components/CalendarView';
 import { localDay, MARK_KEY, readMark } from './components/calendar';
 import FocusView from './components/FocusView';
 import { readFocusPreview } from './components/focus/preview';
-import DailyFootprintCard from './components/DailyFootprintCard';
 import MusicLyricsView from './components/MusicLyricsView';
-import AlbumSleeve from './components/AlbumSleeve';
 import { useCoverJourney } from './components/useCoverJourney';
 import SystemBadge from './components/SystemBadge';
 import HardwareTrend from './components/HardwareTrend';
@@ -25,6 +22,9 @@ import QuickBar from './components/QuickBar';
 import type { MediaState, ViewMode } from './types/airdesk';
 
 const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === '1';
+const CalendarView = lazy(() => import('./components/CalendarView'));
+const DailyFootprintCard = lazy(() => import('./components/DailyFootprintCard'));
+const AlbumSleeve = lazy(() => import('./components/AlbumSleeve'));
 const CAPTURE = IS_STATIC_DEMO && new URLSearchParams(location.search).get('capture') === '1';
 const LINGER_PLAYING_MS = 20000;
 const LINGER_EMPTY_MS = 10000;
@@ -660,7 +660,9 @@ export default function App() {
 
       </div>
       {canInspect && sleeve && (
-        <AlbumSleeve media={music} origin={sleeve} leaving={leavingSleeve} onClose={closeSleeve} />
+        <Suspense fallback={null}>
+          <AlbumSleeve media={music} origin={sleeve} leaving={leavingSleeve} onClose={closeSleeve} />
+        </Suspense>
       )}
       {lookGroup && !lanAuthRequired && !pureFocus && (
         <AppearanceGallery key={lookGroup} initialGroup={lookGroup} current={looks.current} leaving={leavingLooks}
@@ -676,31 +678,35 @@ export default function App() {
           }} />
       )}
       {daySheet && daily && !pureFocus && !lanAuthRequired && (
-        <DailyFootprintCard key={daySheet.date ?? 'today'} leaving={leavingDay}
-          daily={daily} archived={archived} onClose={closeDaily} syncNotice={pomodoro.syncNotice}
-          initialDate={daySheet.date}
-          initialMetric={showFocus ? 'focus' : showMusic ? 'music' : undefined}
-          canPrepare={pomodoro.status === 'idle' && pomodoro.kind === 'work' && !readFocusPreview()?.state}
-          onPrepare={label => {
-            pomodoro.prepareWork(label);
-            setDailyEntry(null);
-            setCalendarOpen(false);
-            if (!showFocus) openTimerPage();
-            requestAnimationFrame(() => {
-              document.querySelector<HTMLButtonElement>('.ad-focus-primary')?.focus({ preventScroll: true });
-            });
-          }}
-          media={media} onOpenMusic={viewMode !== 'clock' && viewMode !== 'focus' ? undefined : () => {
-            captureDailyCover();
-            setDailyEntry(null);
-            setCalendarOpen(false);
-            openMusic();
-          }}
-        />
+        <Suspense fallback={null}>
+          <DailyFootprintCard key={daySheet.date ?? 'today'} leaving={leavingDay}
+            daily={daily} archived={archived} onClose={closeDaily} syncNotice={pomodoro.syncNotice}
+            initialDate={daySheet.date}
+            initialMetric={showFocus ? 'focus' : showMusic ? 'music' : undefined}
+            canPrepare={pomodoro.status === 'idle' && pomodoro.kind === 'work' && !readFocusPreview()?.state}
+            onPrepare={label => {
+              pomodoro.prepareWork(label);
+              setDailyEntry(null);
+              setCalendarOpen(false);
+              if (!showFocus) openTimerPage();
+              requestAnimationFrame(() => {
+                document.querySelector<HTMLButtonElement>('.ad-focus-primary')?.focus({ preventScroll: true });
+              });
+            }}
+            media={media} onOpenMusic={viewMode !== 'clock' && viewMode !== 'focus' ? undefined : () => {
+              captureDailyCover();
+              setDailyEntry(null);
+              setCalendarOpen(false);
+              openMusic();
+            }}
+          />
+        </Suspense>
       )}
       {calendarOpen && !pureFocus && !lanAuthRequired && (
-        <CalendarView today={localDay(desk.minute)} mark={mark} lunar={clockScene === 'lunar'} onChange={setMark}
-          daily={daily} covered={showDaily} openHistory={openHistoryDate} close={closeCalendar} />
+        <Suspense fallback={null}>
+          <CalendarView today={localDay(desk.minute)} mark={mark} lunar={clockScene === 'lunar'} onChange={setMark}
+            daily={daily} covered={showDaily} openHistory={openHistoryDate} close={closeCalendar} />
+        </Suspense>
       )}
       {metricSheet && !pureFocus && !lanAuthRequired && (
         <HardwareTrend leaving={leavingMetric}

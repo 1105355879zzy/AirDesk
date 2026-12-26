@@ -1,6 +1,6 @@
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent, type Ref } from 'react';
 import { ChevronRight, Cloud, CloudFog, CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, Images, Moon, Music2, Sun, Timer } from 'lucide-react';
-import { hasDailyActivity } from './DailyFootprintCard';
+import { hasDailyActivity } from './dailyPresence';
 import { getCircadianPhase } from './FluidAmbient';
 import { CLOCK_SCENES, type ClockScene } from '../hooks/useAppearance';
 import { useTouchClick } from '../hooks/useTouchClick';
