@@ -30,8 +30,9 @@ from backend.collectors.netease_probe import (
     NetEaseProbe, NetEaseReading, load_liked_song_ids, lookup_local_metadata, upcoming_track_metas, upcoming_tracks,
 )
 from backend.collectors.system_collector import SystemCollector
+from backend.collectors.tablet_battery import BatterySession, parse_battery
 from backend.collectors.weather_collector import WeatherCollector
-from backend.main import AirDesk, create_app, get_or_create_lan_pin, is_loopback_host
+from backend.main import AirDesk, _socket_frame, create_app, get_or_create_lan_pin, is_loopback_host
 from backend.schemas import (
     AiEventInput, AiStateEnvelope, AiTaskState, DailySummary, DailyTopTrack, LyricLine,
     MediaState, SystemMetrics, TabletEcoOptions, WeatherState,
@@ -47,21 +48,26 @@ def isolated_default_daily_stats(monkeypatch, tmp_path):
 
 def test_atomic_replace_retries_permissions_then_succeeds(monkeypatch, tmp_path):
     src, dst = tmp_path / 'new', tmp_path / 'current'
-    src.write_text('new', encoding='utf-8')
-    dst.write_text('old', encoding='utf-8')
     calls, delays = [], []
 
+    # Keep the retry schedule deterministic even if Windows locks a real file.
     def replace(source, target):
         calls.append((source, target))
         if len(calls) <= 2:
             raise PermissionError('transient file lock')
-        os.replace(source, target)
 
     monkeypatch.setattr(atomic_io, 'os', SimpleNamespace(replace=replace))
     monkeypatch.setattr(atomic_io, 'time', SimpleNamespace(sleep=delays.append))
     atomic_io.atomic_replace(src, str(dst))
     assert calls == [(src, str(dst))] * 3
     assert delays == [0.015, 0.030]
+
+
+def test_atomic_replace_publishes_complete_file(tmp_path):
+    src, dst = tmp_path / 'new', tmp_path / 'current'
+    src.write_text('new', encoding='utf-8')
+    dst.write_text('old', encoding='utf-8')
+    atomic_io.atomic_replace(src, str(dst))
     assert dst.read_text(encoding='utf-8') == 'new'
     assert not src.exists()
 
@@ -147,14 +153,63 @@ def test_daily_stats_deduplicates_ai_and_rolls_over(tmp_path):
     )
 
     today = '2026-04-11'
-    assert stats.summary() == DailySummary(date=today)  # Includes resetting the active play.
+    history = {'2026-04-10': {'minutes': 241, 'sessions': 2}}
+    activity = {'2026-04-10': {'songsPlayed': 1, 'listeningMinutes': 1, 'aiCompleted': 1}}
+    assert stats.summary() == DailySummary(date=today, focus_history=history, activity_history=activity)
     assert not stats.record_media(playing, 86)
     assert not stats.record_ai(envelope)
     new_run = completed.model_copy(update={'started_at': 40, 'updated_at': 50})
     assert stats.record_ai(AiStateEnvelope(tasks=[new_run]))
     assert DailyStatsCollector(path, date_fn).summary() == DailySummary(
-        date=today, ai_completed=1, ai_by_provider={'codex': 1},
+        date=today, ai_completed=1, ai_by_provider={'codex': 1}, focus_history=history, activity_history=activity,
     )
+
+
+def test_week_activity_legacy_restart_gaps_and_calendar_cutoff(tmp_path):
+    path = tmp_path / 'daily.json'
+    path.write_text(json.dumps({
+        'date': '2026-12-29', 'songs_played': 3, 'listening_seconds': 479.5,
+        'tracks': [{'title': 'private track'}], 'ai_completed': 5, 'ai_by_provider': {'custom': 5},
+    }), encoding='utf8')
+    today = '2027-01-04'
+    stats = DailyStatsCollector(path, lambda: today)
+    assert stats.flush()
+    stats = DailyStatsCollector(path, lambda: today)
+    assert stats.summary().model_dump(by_alias=True)['activityHistory'] == {
+        '2026-12-29': {'songsPlayed': 3, 'listeningMinutes': 7, 'aiCompleted': 5},
+    }
+    assert 'private track' not in path.read_text(encoding='utf8')
+    today = '2027-01-05'
+    assert stats.summary().model_dump(by_alias=True)['activityHistory'] == {
+        '2027-01-04': {'songsPlayed': 0, 'listeningMinutes': 0, 'aiCompleted': 0},
+    }
+
+
+def test_idle_midnights_persist_without_filling_powered_off_days(tmp_path, monkeypatch):
+    path = tmp_path / 'daily.json'
+    today = '2026-04-10'
+    stats = DailyStatsCollector(path, lambda: today)
+    stats.record_focus(25)
+    writes = []
+    original = atomic_io.atomic_replace
+
+    def replace(src, dst):
+        original(src, dst)
+        writes.append(dst)
+
+    monkeypatch.setattr('backend.collectors.daily_stats.atomic_replace', replace)
+    for today in ('2026-04-11', '2026-04-12'):
+        for _ in range(4):
+            stats.record_media(MediaState())
+            stats.summary()
+    assert len(writes) == 2
+
+    # Simulate an abrupt exit after two quiet days, then a day powered off.
+    today = '2026-04-14'
+    restored = DailyStatsCollector(path, lambda: today).summary()
+    assert sorted(restored.activity_history) == ['2026-04-10', '2026-04-11', '2026-04-12']
+    assert restored.activity_history['2026-04-11'].listening_minutes == 0
+    assert restored.focus_history['2026-04-10'].minutes == 25
 
 
 def test_daily_stats_loads_legacy_focus_minutes_and_tracks_new_sessions(tmp_path):
@@ -181,6 +236,73 @@ def test_daily_stats_bounds_focus_label_distribution(tmp_path):
     summary = stats.summary()
     assert summary.focus_minutes == 91 and summary.focus_sessions == 13
     assert summary.focus_by_label == {f'label{index}': index + 1 for index in range(1, 13)}
+    restarted = DailyStatsCollector(stats.path, lambda: '2026-04-10')
+    restarted.record_focus(15, 'label0')
+    assert restarted.summary().focus_by_label['label0'] == 16
+
+
+def test_daily_stats_counts_natural_loops_but_not_seeks_or_wake(tmp_path):
+    stats = DailyStatsCollector(tmp_path / 'daily.json')
+    media = MediaState(is_available=True, is_playing=True, title='Loop', duration_ms=60_000)
+
+    def play(now, position):
+        stats.record_media(media.model_copy(update={'position_ms': position * 1000}), now)
+
+    for now in range(86):
+        play(now, now % 60)
+    assert stats.summary().top_track.count == 2
+    for now in range(86, 146):  # Seek back from the middle, not the end.
+        play(now, now - 86)
+    for now in range(200, 231):  # Wake at the start after a long interruption.
+        play(now, now - 200)
+    assert stats.summary().songs_played == 2
+
+
+def test_focus_session_replay_across_midnight_and_restart(tmp_path):
+    today = '2026-04-10'
+    stats = DailyStatsCollector(tmp_path / 'stats.json', lambda: today)
+    ended = int(datetime(2026, 4, 10, 23, 57).timestamp() * 1000)
+    assert stats.record_session('first', 91_000, ended, '复习')
+    today = '2026-04-11'
+    assert stats.summary().focus_sessions == 0
+    assert stats.record_session('late', 91_000, ended + 100_000, '复习')
+    stats = DailyStatsCollector(stats.path, lambda: today)
+    for session in ('first', 'late'):
+        assert stats.record_session(session, 91_000, ended, '复习')
+    assert stats.summary() == DailySummary(
+        date=today, focus_history={'2026-04-10': {'minutes': 3, 'sessions': 2}},
+        activity_history={'2026-04-10': {'songsPlayed': 0, 'listeningMinutes': 0, 'aiCompleted': 0}},
+    )
+    assert stats.record_session('long', 300 * 60_000, ended + 360_000, '编码')
+    assert stats.summary().focus_minutes == 300
+    yesterday = json.loads(stats.path.read_text(encoding='utf-8'))['focus_history']['2026-04-10']
+    assert yesterday['focus_sessions'] == 2 and yesterday['focus_minutes'] == 3
+    assert yesterday['focus_by_label'] == {'复习': 3}
+
+
+def test_focus_week_bounds_and_privacy_through_rollover_and_replay(tmp_path):
+    today = '2027-01-02'
+    stats = DailyStatsCollector(tmp_path / 'stats.json', lambda: today)
+    end = datetime(2027, 1, 2, 12)
+    for age in [7, 6, 2, -1]:
+        ended_at = int((end - timedelta(days=age)).timestamp() * 1000)
+        assert stats.record_session(f'secret-{age}', 90_000, ended_at, '私人日程')
+    assert stats.record_focus(25, '阅读')
+    old = stats.summary()
+    assert old.focus_minutes == 25
+    assert old.model_dump(by_alias=True)['focusHistory'] == {
+        '2026-12-27': {'minutes': 2, 'sessions': 1},
+        '2026-12-31': {'minutes': 2, 'sessions': 1},
+    }
+    assert 'secret-' not in old.model_dump_json() and '私人日程' not in old.model_dump_json()
+    today = '2027-01-03'
+    stats = DailyStatsCollector(stats.path, lambda: today)
+    current = stats.summary()
+    assert current.focus_minutes == 2
+    assert current.model_dump(by_alias=True)['focusHistory'] == {
+        '2026-12-31': {'minutes': 2, 'sessions': 1},
+        '2027-01-02': {'minutes': 25, 'sessions': 1},
+    }
 
 
 def test_lrc_sort_offsets_fraction_translation_and_plain():
@@ -190,6 +312,37 @@ def test_lrc_sort_offsets_fraction_translation_and_plain():
         (1052, 'Hello', '您好'), (2050, 'Next', None), (3260, 'Hello', '你好')]
     assert [(line.time_ms, line.text) for line in parse_lrc('\ufeff[ar:Band]\nFirst\n\nSecond')] == [
         (0, 'First'), (0, 'Second')]
+
+
+def test_lyrics_single_lookup_after_cancel_with_waiter(monkeypatch, tmp_path):
+    async def run():
+        first, retry, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        attempts = []
+
+        async def fetch(title, *_):
+            attempts.append(title)
+            (first if len(attempts) == 1 else retry).set()
+            await release.wait()
+            return 'synced', [LyricLine(time_ms=0, text='First line')]
+
+        async with httpx.AsyncClient() as client:
+            provider = LyricsProvider(client, tmp_path)
+            monkeypatch.setattr(provider, '_fetch', fetch)
+            cancelled = asyncio.create_task(provider.fetch('Song'))
+            await asyncio.wait_for(first.wait(), 1)
+            waiting = asyncio.create_task(provider.fetch('Song'))
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            await asyncio.gather(cancelled, return_exceptions=True)
+            await asyncio.wait_for(retry.wait(), 1)
+            # A third reader joins while the second is still filling the cache.
+            latest = asyncio.create_task(provider.fetch('Song'))
+            await asyncio.sleep(0)
+            release.set()
+            assert await waiting == await latest
+            assert attempts == ['Song', 'Song']
+
+    asyncio.run(run())
 
 
 def test_lyrics_search_and_disk_cache(tmp_path):
@@ -419,6 +572,149 @@ def test_codex_rollout_ignores_non_events_and_stale_files(tmp_path):
     asyncio.run(run())
 
 
+def test_monitor_finds_new_logs_inside_existing_directories(tmp_path):
+    sessions = tmp_path / '.codex/sessions/2026/12/17'
+    project = tmp_path / '.gemini/antigravity/brain/late'
+    sessions.mkdir(parents=True)
+    project.mkdir(parents=True)
+
+    async def run():
+        monitor = AiMonitor(tmp_path)
+        await monitor.scan()
+        assert not monitor.snapshot().tasks
+        log = sessions / 'fresh.jsonl'
+        _append(log, {'type': 'event_msg', 'payload': {'type': 'task_started'}})
+        transcript = project / '.system_generated/logs/transcript.jsonl'
+        _append(transcript, {'type': 'unrelated'})
+        await monitor.scan()
+        assert monitor.snapshot().active_task.provider == 'codex'
+        assert transcript in monitor._cursors
+        log.unlink()
+        await monitor.scan()
+        assert log not in monitor._cursors
+
+    asyncio.run(run())
+
+
+def test_ai_resume_open_log_partial_record_and_atomic_rotation(tmp_path):
+    log = tmp_path / '.codex/sessions/2025/08/01/resume.jsonl'
+    start = {'type': 'event_msg', 'payload': {'type': 'task_started'}}
+    _append(log, start)
+    os.utime(log, (time.time() - 3600,) * 2)
+
+    async def run():
+        monitor = AiMonitor(tmp_path)
+        await monitor.scan()
+        assert not monitor.snapshot().tasks
+        with log.open('ab') as stream:
+            stream.write(b'{"type":"event_msg","payload":{"type":"user_message","message":"de')
+            stream.flush()
+            await monitor.scan()
+            assert monitor.snapshot().active_task.event_seq == 1
+            stream.write(b'sign panel"}}\n')
+            stream.flush()
+            await monitor.scan()
+            task = monitor.snapshot().active_task
+            assert (task.summary, task.event_seq) == ('design panel', 2)
+        replacement = log.with_suffix('.tmp')
+        _append(replacement, start, {'type': 'event_msg', 'payload': {'type': 'user_message', 'message': 'check playback'}})
+        os.replace(replacement, log)
+        _append(tmp_path / '.claude/projects/fresh/other.jsonl', {'type': 'user', 'message': {'content': 'Review clock'}})
+        await monitor.scan()
+        assert {t.provider: (t.summary, t.event_seq) for t in monitor.snapshot().tasks} == {
+            'codex': ('check playback', 2), 'claude': ('Review clock', 1),
+        }
+
+    asyncio.run(run())
+
+
+def test_codex_question_results_are_matched_without_exposing_answers(tmp_path):
+    log = tmp_path / '.codex/sessions/lab.jsonl'
+
+    def call(name, key, **args):
+        return {'type': 'response_item', 'payload': {'type': 'function_call', 'name': name, 'call_id': key,
+                                                       'arguments': json.dumps(args)}}
+
+    def result(key):
+        return {'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': key,
+                                                       'output': 'sensitive-response'}}
+
+    def reply(key):
+        answers = [{'questionItemId': json.dumps(['request_user_input_async', key, 0]),
+                    'answer': 'sensitive-response'}]
+        return f'<send_user_message_question_reply>\n{json.dumps(answers)}\n</send_user_message_question_reply>'
+
+    async def run():
+        monitor = AiMonitor(tmp_path)
+        _append(log, result('unrelated'))
+        await monitor.scan()
+        assert not monitor.snapshot().tasks
+        _append(log, call('update_plan', 'p', plan=[{'step': '校准屏幕', 'status': 'in_progress'}]),
+                call('request_user_input', 'instant', questions=[{'question': '开始？'}]), result('instant'),
+                call('request_user_input', 'a', questions=[{'question': '切换方向？'}]), result('other'))
+        await monitor.scan()
+        first = monitor.snapshot().active_task
+        assert first.event_seq == 4
+        assert (first.status, first.summary, first.needs_attention) == ('waiting_user', '切换方向？', True)
+        _append(log, result('a'))
+        await monitor.scan()
+        resumed = monitor.snapshot().active_task
+        assert (resumed.status, resumed.summary, resumed.needs_attention) == ('working', '校准屏幕', False)
+
+        def ask(key):
+            return call('request_user_input_async', key, questions=[{'title': '继续校准？'}])
+
+        _append(log, ask('b'), result('b'), call('exec_command', 'c', cmd='pnpm build'))
+        await monitor.scan()
+        second = monitor.snapshot().active_task
+        assert (second.status, second.summary, second.action_verb) == ('waiting_user', '继续校准？', '构建')
+        assert monitor.acknowledge(second.id, second.alert_seq)
+        _append(log, ask('b'), result('a'))
+        await monitor.scan()
+        assert not monitor.snapshot().active_task.needs_attention
+        _append(log, ask('d'), {'type': 'event_msg', 'payload': {'type': 'user_message', 'message': reply('b')}})
+        await monitor.scan()
+        third = monitor.snapshot().active_task
+        assert third.status == 'waiting_user' and third.needs_attention and third.alert_seq > second.alert_seq
+        message = {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user',
+                                                        'content': [{'type': 'input_text', 'text': reply('d')}]}}
+        _append(log, message, message)
+        await monitor.scan()
+        task = monitor.snapshot().active_task
+        assert (task.status, task.summary, task.event_seq) == ('working', '校准屏幕', third.event_seq + 1)
+        assert 'sensitive-response' not in monitor.snapshot().model_dump_json()
+        _append(log, ask('e'), {'type': 'event_msg', 'payload': {'type': 'task_complete'}})
+        await monitor.scan()
+        assert monitor.snapshot().active_task.status == 'completed'
+        _append(log, ask('f'), {'type': 'event_msg', 'payload': {'type': 'turn_aborted'}})
+        await monitor.scan()
+        assert monitor.snapshot().active_task is None
+
+    asyncio.run(run())
+
+
+def test_ai_expired_log_drops_its_context(tmp_path, monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr('backend.collectors.ai_monitor.time.time', lambda: clock[0])
+    log = tmp_path / '.codex/sessions/context.jsonl'
+    _append(log, {'type': 'event_msg', 'payload': {'type': 'user_message', 'message': '布局对照'}},
+            {'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant', 'phase': 'commentary',
+                                                   'content': '测量留白'}},
+            {'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'request_user_input_async',
+                                                   'call_id': 'c', 'arguments': {'title': '保留留白？'}}})
+
+    async def run():
+        monitor = AiMonitor(tmp_path)
+        await monitor.scan()
+        assert monitor.snapshot().active_task.summary == '保留留白？'
+        clock[0] += 31 * 60
+        await monitor.scan()
+        assert not monitor.snapshot().tasks
+        assert not (monitor._topics or monitor._focuses or monitor._questions)
+
+    asyncio.run(run())
+
+
 def test_claude_local_and_pushed_priority(tmp_path):
     log = tmp_path / '.claude/projects/example/session.jsonl'
     _append(log, {'type': 'user', 'message': {'content': 'Run tests'}},
@@ -460,9 +756,140 @@ def test_gpu_cache_and_fallback(monkeypatch):
     assert not asyncio.run(SystemCollector().collect()).gpu_available
 
 
+def test_battery_power_and_charging_are_independent():
+    raw = '  AC powered: true\n  USB powered: false\n  Wireless powered: false\nlevel: 39\nscale: 50\n'
+    reading = parse_battery(raw + 'status: 4\ntemperature: 301')
+    assert reading.powered and reading.status == 'not_charging'
+    assert reading.percent == 78 and reading.temperature_c == 30.1
+    assert parse_battery(raw.replace('true', 'false') + 'status: 3').powered is False
+    assert parse_battery(raw.replace('true', 'false') + 'Dock powered: true\nstatus: 2').powered
+    partial = parse_battery('level: 0\nscale: 100\ntemperature: N/A')
+    assert partial.percent == 0 and partial.powered is None and partial.temperature_c is None
+    assert partial.status == 'unknown'
+    for invalid in ['present: false', 'level: 51', 'scale: 0', 'level: -1', 'UPDATES STOPPED -- use reset']:
+        assert parse_battery(raw + invalid) is None
+
+
+def test_battery_trend_only_covers_continuous_samples():
+    session = BatterySession()
+    for minute in range(40):
+        session.record(f'level: {90 - minute}\nscale: 100', minute * 60)
+        if minute < 5:
+            assert session.reading.start_percent is None
+        elif minute == 5:
+            assert session.reading.start_percent == 90 and session.reading.trend_minutes == 5
+    assert session.reading.trend_minutes == 30 and session.reading.start_percent == 81
+    session.record('level: 60\nscale: 100', 43 * 60)
+    assert session.reading.start_percent is None
+    session.record(None, 44 * 60)
+    assert session.reading is None
+    for minute in range(45, 49):
+        session.record('level: 62\nscale: 100', minute * 60)
+    assert session.reading.start_percent is None
+
+
+def test_battery_tracks_real_changes_and_resets_on_loss_of_power():
+    session = BatterySession()
+    for at, level in [(0, 79), (60, 79), (117, 78), (175, 78), (230, 79), (290, 79), (325, 79)]:
+        session.record(f'level: {level}\nscale: 100\nUSB powered: true', at)
+        if at < 300:
+            assert session.reading.level_history == []
+    assert session.reading.level_history == [(0, 79), (117, 78), (230, 79), (325, 79)]
+    session.record('level: 79\nscale: 100\nUSB powered: false\nAC powered: false\nWireless powered: false', 350)
+    assert session.reading.level_history == []
+    assert session.reading.start_percent is None
+
+
+def test_battery_retry_is_bounded_and_does_not_bridge_disconnects(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    async def run():
+        state = AirDesk(18721, LyricsProvider(None), dist=tmp_path)
+        state.skip_shutdown_restore = True
+        state.usb_connected = True
+        state.usb.last_serial, state.usb.last_executable = 'A', tmp_path / 'adb.exe'
+        raw = 'level: 70\nscale: 100'
+        adb = AsyncMock(side_effect=[None, raw, None, None])
+        monkeypatch.setattr(state.usb, '_adb', adb)
+        try:
+            now = time.monotonic()
+            for ago in range(300, 0, -60):
+                state.battery.record(raw, now - ago)
+            await state.poll_battery()
+            assert state.battery.reading.start_percent == 70
+            state.battery.next_poll = 0
+            await state.poll_battery()
+            assert adb.await_count == 4 and state.battery.reading is None
+            state.battery.record(raw, time.monotonic())
+            state.battery.next_poll = 0
+
+            async def unplug(*args):
+                state.usb.last_serial = 'B'
+                state.battery = BatterySession()
+                return None
+
+            adb.side_effect = unplug
+            await state.poll_battery()
+            assert adb.await_count == 5 and state.battery.reading is None
+        finally:
+            await state.close()
+
+    asyncio.run(run())
+
+
+def test_usb_battery_poll_discards_stale_results(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    async def run():
+        state = AirDesk(18721, LyricsProvider(None), dist=tmp_path)
+        state.skip_shutdown_restore = True
+        state.tablet_eco_mode = False
+        monkeypatch.setattr(state.tablet_power, 'has_backup', lambda *args: False)
+        adb = AsyncMock(return_value='level: 70\nscale: 100\nstatus: 2')
+        monkeypatch.setattr(state.usb, '_adb', adb)
+        try:
+            await state.poll_battery()
+            adb.assert_not_awaited()
+            state.usb_connected = True
+            state.usb.last_serial, state.usb.last_executable = 'A', tmp_path / 'adb.exe'
+            before = state.snapshot()
+            await state.poll_battery()
+            await state.poll_battery()
+            adb.assert_awaited_once_with(tmp_path / 'adb.exe', '-s', 'A', 'shell', 'dumpsys', 'battery')
+            online = state.snapshot()
+            delta = json.loads(_socket_frame(online, before))['delta']['meta']
+            assert delta['tabletBattery']['status'] == 'charging'
+            assert 'tabletBattery' not in json.loads(_socket_frame(state.snapshot(), online))['delta']['meta']
+
+            async def interrupted(*args):
+                state.usb.last_serial = None
+                monkeypatch.setattr(state.usb, 'check', AsyncMock(return_value=(False, None)))
+                await state.poll_usb()
+                assert json.loads(_socket_frame(state.snapshot(), online))['delta']['meta']['tabletBattery'] is None
+                state.usb.last_serial = 'A'
+                monkeypatch.setattr(state.usb, 'check', AsyncMock(return_value=(True, 'Pad')))
+                await state.poll_usb()
+                return 'level: 77\nscale: 100'
+
+            state.battery.next_poll = 0
+            monkeypatch.setattr(state.usb, '_adb', interrupted)
+            await state.poll_battery()
+            assert state.snapshot().meta.tablet_battery is None
+            monkeypatch.setattr(state.usb, '_adb', adb)
+            await state.poll_battery()
+            assert state.snapshot().meta.tablet_battery.percent == 70
+            state._last_usb_mono -= 60
+            await state.poll_usb()
+            assert state.snapshot().meta.tablet_battery is None
+        finally:
+            await state.close()
+
+    asyncio.run(run())
+
+
 def test_usb_mapping(monkeypatch, tmp_path):
     monkeypatch.delenv('AIRDESK_DEVICE_SERIAL', raising=False)
-    output = 'List of devices attached\n123 device usb:1 model:Pixel_8\n456 unauthorized\nemulator-5554 device model:Virtual\n'
+    output = 'List of devices attached\n123 device usb:1 model:Pixel_8\nemulator-5554 device model:Virtual\n'
     assert parse_devices(output) == [('123', 'Pixel 8')]
     manager = UsbManager(18721, tmp_path)
     monkeypatch.setattr('backend.usb_manager.locate_adb', lambda _: tmp_path / 'adb.exe')
@@ -475,6 +902,39 @@ def test_usb_mapping(monkeypatch, tmp_path):
     monkeypatch.setattr(manager, '_adb', adb)
     assert asyncio.run(manager.check()) == (True, 'Pixel 8')
     assert calls[-1] == ('-s', '123', 'reverse', 'tcp:18721', 'tcp:18721')
+
+
+def test_wait_for_target_before_binding_even_if_phone_is_authorized(monkeypatch, tmp_path):
+    monkeypatch.delenv('AIRDESK_DEVICE_SERIAL', raising=False)
+    monkeypatch.setattr('backend.usb_manager.locate_adb', lambda _: tmp_path / 'adb.exe')
+    manager = UsbManager(18720, tmp_path)
+    listing = 'PHONE device model:Phone\nPAD unauthorized\n'
+    assert parse_devices(listing) == [('PHONE', 'Phone')]
+
+    async def adb(_, *args):
+        assert args == ('devices', '-l')
+        return listing
+
+    monkeypatch.setattr(manager, '_adb', adb)
+    for listing, expected in [(listing, 'select'), ('PAD unauthorized', 'unauthorized'),
+                              ('PAD offline', 'offline'), ('192.0.2.1:5555 offline', 'absent'),
+                              (None, 'adb_error')]:
+        assert asyncio.run(manager.check()) == (False, None)
+        assert manager.status == expected
+        assert not manager.config_path.exists()
+    manager.config_path.write_text('{"bound_serial":"PAD"}')
+    for listing, expected in [('PHONE device\nPAD unauthorized', 'unauthorized'), ('PHONE device', 'missing')]:
+        assert asyncio.run(manager.check()) == (False, None)
+        assert manager.status == expected and manager.last_serial is None
+
+
+def test_setup_only_shows_local_connection_details(client):
+    assert client.get('/setup').status_code == 200
+    response = client.get('/api/setup')
+    assert response.headers['cache-control'] == 'no-store'
+    assert set(response.json()) == {'version', 'build', 'port', 'status', 'title', 'hint', 'eco'}
+    with TestClient(client.app, base_url='http://airdesk.test', client=('192.168.1.12', 50000)) as lan:
+        assert lan.get('/setup').status_code == lan.get('/api/setup').status_code == 403
 
 
 @pytest.mark.parametrize('reverse_result', ['', None])
@@ -554,6 +1014,139 @@ def test_snapshot_camel_case_and_spa(client):
         assert client.get(path).status_code == 404
 
 
+def test_seek_must_match_current_track_and_preserves_pause(client):
+    def command(**fields):
+        return client.post('/api/control', json={'type': 'media_seek', **fields})
+
+    assert command(positionMs=1000).status_code == 422
+    client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': 'music'})
+    client.post('/api/control', json={'type': 'media_play_pause'})
+    track = client.get('/api/snapshot').json()['media']
+    key = track['seekKey']
+    assert command(seekKey=key, positionMs=track['durationMs']).json()['ok'] is False
+    assert command(seekKey=key, positionMs=3200).json()['ok'] is True
+    media = client.get('/api/snapshot').json()['media']
+    assert media['positionMs'] == 3200 and not media['isPlaying']
+    client.post('/api/control', json={'type': 'media_next'})
+    assert command(seekKey=key, positionMs=8000).json()['status'] == 'track_changed'
+    assert client.get('/api/snapshot').json()['media']['positionMs'] == 0
+
+
+def test_smtc_seek_rechecks_capability_identity_and_time_range(tmp_path, monkeypatch):
+    pytest.importorskip('winrt.windows.media.control')
+    target = []
+    props = SimpleNamespace(title='A', artist='B', album_title='C', thumbnail=None)
+    info = SimpleNamespace(controls=SimpleNamespace(is_playback_position_enabled=True), playback_status=0)
+    timeline = SimpleNamespace(start_time=timedelta(seconds=10), end_time=timedelta(seconds=90),
+                               min_seek_time=timedelta(seconds=12), max_seek_time=timedelta(seconds=80),
+                               position=timedelta(seconds=17), last_updated_time=datetime.now())
+
+    class Session:
+        source_app_user_model_id = 'player'
+
+        def get_timeline_properties(self):
+            return timeline
+
+        def get_playback_info(self):
+            return info
+
+        async def try_get_media_properties_async(self):
+            return props
+
+        async def try_change_playback_position_async(self, ticks):
+            target.append(ticks)
+            return True
+
+    async def sessions():
+        return [Session()]
+
+    async def run():
+        collector = MediaCollector(tmp_path, tmp_path / 'settings.json')
+        monkeypatch.setattr(collector, '_sessions', sessions)
+        try:
+            state = await collector._read_smtc('auto')
+            assert state.seek_key and state.position_ms == 7000
+            async def seek(ms):
+                return await collector._run_transport('try_change_playback_position_async', 'auto', (state.seek_key, ms))
+            assert await seek(3250)
+            assert not await seek(1500)
+            assert not await seek(71_000)
+            info.controls.is_playback_position_enabled = False
+            assert not await seek(3250)
+            assert not (await collector._read_smtc('auto')).seek_key
+            info.controls.is_playback_position_enabled = True
+            props.title = 'new track'
+            assert not await seek(3250)
+            assert target == [132_500_000]
+        finally:
+            await collector.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('change', ['position', 'timestamp', 'track', 'resume', 'disconnect'])
+def test_paused_seek_ignores_only_the_exact_old_windows_sample(tmp_path, monkeypatch, change):
+    control = pytest.importorskip('winrt.windows.media.control')
+    playback = control.GlobalSystemMediaTransportControlsSessionPlaybackStatus
+    props = SimpleNamespace(title='Signal', artist='Test', album_title='', thumbnail=None)
+    info = SimpleNamespace(playback_status=playback.PAUSED, controls=SimpleNamespace(is_playback_position_enabled=True))
+    timeline = SimpleNamespace(start_time=timedelta(), end_time=timedelta(seconds=45),
+                               min_seek_time=timedelta(), max_seek_time=timedelta(seconds=45),
+                               position=timedelta(milliseconds=170), last_updated_time=datetime.now())
+
+    class Session:
+        source_app_user_model_id = 'test.player'
+
+        async def try_get_media_properties_async(self):
+            return props
+
+        def get_playback_info(self):
+            return info
+
+        def get_timeline_properties(self):
+            return timeline
+
+        async def try_change_playback_position_async(self, ticks):
+            return ticks == 171_000_000
+
+    connected = [Session()]
+
+    async def sessions():
+        return connected
+
+    async def run():
+        collector = MediaCollector(tmp_path, tmp_path / 'settings.json')
+        monkeypatch.setattr(collector, '_sessions', sessions)
+        try:
+            initial = await collector._read_smtc('auto')
+            key = initial.seek_key
+            assert initial.position_ms == 170 and key
+            assert await collector._run_transport('', 'auto', (key, 17100))
+            assert not await collector._run_transport('', 'auto', (key, 8000))
+            assert (await collector._read_smtc('auto')).position_ms == 17100
+            if change == 'position':
+                timeline.position = timedelta(seconds=13)
+            elif change == 'timestamp':
+                timeline.last_updated_time += timedelta(seconds=1)
+            elif change == 'track':
+                props.title = 'Next'
+            elif change == 'resume':
+                info.playback_status = playback.PLAYING
+            else:
+                connected.clear()
+            assert (await collector._read_smtc('auto')).position_ms != 17100
+            # Returning to the same track and position cannot resurrect the old override.
+            connected[:] = [Session()]
+            props.title = 'Signal'
+            info.playback_status = playback.PAUSED
+            timeline.position = timedelta(milliseconds=170)
+            assert (await collector._read_smtc('auto')).position_ms == 170
+        finally:
+            await collector.close()
+
+    asyncio.run(run())
+
+
 def test_pomodoro_control_updates_live_daily_and_demo_has_sample(client, tmp_path):
     control = {'type': 'pomodoro_completed'}
     assert client.post('/api/control', json=control).status_code == 422
@@ -571,7 +1164,11 @@ def test_pomodoro_control_updates_live_daily_and_demo_has_sample(client, tmp_pat
     assert (tmp_path / 'daily_stats.json').exists()
 
     assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': 'ai_done'}).json()['ok']
-    assert client.get('/api/snapshot').json()['daily'] == {
+    sample = client.get('/api/snapshot').json()['daily']
+    prior = (datetime.fromisoformat(live['date']) - timedelta(days=1)).date().isoformat()
+    assert sample.pop('focusHistory')[prior] == {'minutes': 65, 'sessions': 3}
+    assert sample.pop('activityHistory')[prior] == {'songsPlayed': 25, 'listeningMinutes': 104, 'aiCompleted': 4}
+    assert sample == {
         'date': live['date'], 'focusMinutes': 50, 'focusSessions': 2, 'focusByLabel': {'编码': 35, '专注': 15},
         'songsPlayed': 14, 'listeningMinutes': 52,
         'topTrack': {'title': 'Paper Satellites', 'artist': 'Northbound Signals', 'count': 4},
@@ -579,6 +1176,33 @@ def test_pomodoro_control_updates_live_daily_and_demo_has_sample(client, tmp_pat
     }
     assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': False}).json()['ok']
     assert client.get('/api/snapshot').json()['daily'] == live
+
+
+def test_focus_control_acks_only_durable_session_and_skips_demo(client, monkeypatch):
+    command = {'type': 'pomodoro_completed', 'sessionId': 'one', 'endedAt': int(time.time() * 1000),
+               'durationMs': 85_000, 'label': '学习'}
+    for missing in ('sessionId', 'endedAt', 'durationMs'):
+        partial = {key: value for key, value in command.items() if key != missing}
+        assert client.post('/api/control', json=partial).status_code == 422
+    assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': True}).json()['ok']
+    assert not client.post('/api/control', json=command).json()['ok']
+    assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': False}).json()['ok']
+
+    def fail(*args):
+        raise PermissionError('file is locked')
+
+    with monkeypatch.context() as patch:
+        patch.setattr('backend.collectors.daily_stats.atomic_replace', fail)
+        assert client.post('/api/control', json=command).json() == {'ok': False, 'status': 'save_failed'}
+    assert client.get('/api/snapshot').json()['daily']['focusSessions'] == 0
+    for _ in range(2):
+        assert client.post('/api/control', json=command).json() == {
+            'ok': True, 'status': 'recorded', 'sessionId': 'one',
+        }
+    assert client.post('/api/control', json={**command, 'sessionId': 'two'}).json()['ok']
+    daily = client.get('/api/snapshot').json()['daily']
+    assert daily['focusSessions'] == 2 and daily['focusMinutes'] == 3
+    assert daily['focusByLabel'] == {'学习': 3}
 
 
 def test_poll_usb_forces_verify_on_clock_drift(monkeypatch, tmp_path):
@@ -596,7 +1220,11 @@ def test_poll_usb_forces_verify_on_clock_drift(monkeypatch, tmp_path):
             state._last_usb_wall -= 30
             await state.poll_usb()
             await state.poll_usb()
-            assert calls == [False, True, False]
+            state._last_usb_wall -= 30
+            state._last_usb_mono -= 30
+            await state.poll_usb()
+            await state.poll_usb()
+            assert calls == [False, True, False, True, False]
         finally:
             await state.close()
 
@@ -784,6 +1412,45 @@ def default_weather_location(monkeypatch):
     monkeypatch.delenv('AIRDESK_WEATHER_CITY', raising=False)
 
 
+def test_weather_resumes_at_cache_expiry_after_restart(tmp_path, monkeypatch):
+    from backend import main
+    from backend.collectors import weather_collector
+
+    cache = tmp_path / 'weather.json'
+    cache.write_text(WeatherState(available=True, temp_c=12, updated_at=1_000_000).model_dump_json())
+    monkeypatch.setenv('AIRDESK_WEATHER_COORDS', '0,0')
+    now = 2795.0  # The cached reading has five seconds left.
+    requests = []
+    delays = []
+
+    def respond(request):
+        requests.append(now)
+        return httpx.Response(200, json={'current': {'temperature_2m': 18, 'weather_code': 0}})
+
+    async def advance(seconds):
+        nonlocal now
+        delays.append(seconds)
+        if len(delays) == 2:
+            raise asyncio.CancelledError
+        now += seconds
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+            state = AirDesk(18720, LyricsProvider(http), http)
+            state.weather_collector = WeatherCollector(http, cache)
+            clock = SimpleNamespace(time=lambda: now, monotonic=lambda: now)
+            monkeypatch.setattr(weather_collector, 'time', clock)
+            monkeypatch.setattr(main, 'time', clock)
+            monkeypatch.setattr(main, 'asyncio', SimpleNamespace(sleep=advance))
+            with pytest.raises(asyncio.CancelledError):
+                await main.periodic(state.poll_weather, weather_collector.TTL_SECONDS)
+            assert state.weather.temp_c == 18
+
+    asyncio.run(run())
+    assert requests == [2800]
+    assert delays == [5, 1800]
+
+
 def test_weather_open_meteo_with_ip_location_and_disk_cache(tmp_path, default_weather_location):
     calls = []
 
@@ -929,6 +1596,43 @@ def test_ai_event_and_acknowledge(client):
     event['status'] = 'completed'
     done = client.post('/api/ai-event', json=event).json()['task']
     assert done['needsAttention'] and done['alertSeq'] > first['alertSeq']
+    delayed = {'type': 'ai_acknowledge', 'taskId': 'hook', 'alertSeq': first['alertSeq']}
+    assert not client.post('/api/control', json=delayed).json()['ok']
+    assert client.get('/api/snapshot').json()['ai']['activeTask']['needsAttention']
+    assert client.post('/api/control', json={**delayed, 'alertSeq': done['alertSeq']}).json()['ok']
+    assert not client.get('/api/snapshot').json()['ai']['activeTask']['needsAttention']
+
+
+def test_new_question_in_same_task_reopens_attention_and_rejects_old_receipt(client):
+    event = {'id': 'two-prompts', 'provider': 'custom', 'status': 'waiting_user'}
+    def send(**fields):
+        return client.post('/api/ai-event', json={**event, **fields}).json()['task']
+
+    first = send(summary='Choose a display?')
+    receipt = {'type': 'ai_acknowledge', 'taskId': event['id'], 'alertSeq': first['alertSeq']}
+    assert client.post('/api/control', json=receipt).json()['ok']
+    assert not send(stepCurrent=2)['needsAttention']
+    assert send(summary='等待你的确认或输入')['summary'] == 'Choose a display?'
+    assert not send(summary='Choose a display?')['needsAttention']
+    second = send(summary='Switch to portrait?')
+    assert second['needsAttention'] and second['alertSeq'] > first['alertSeq']
+    assert not client.post('/api/control', json=receipt).json()['ok']
+    assert client.get('/api/snapshot').json()['ai']['activeTask']['needsAttention']
+
+
+def test_demo_reenter_rejects_acknowledgement_from_previous_scene(client):
+    def show(preset):
+        assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': preset}).json()['ok']
+        return client.get('/api/snapshot').json()['ai']['activeTask']
+
+    first = show('ai_waiting')
+    show('idle')
+    second = show('ai_waiting')
+    assert second['id'] == first['id'] and second['alertSeq'] > first['alertSeq']
+    receipt = {'type': 'ai_acknowledge', 'taskId': first['id'], 'alertSeq': first['alertSeq']}
+    assert not client.post('/api/control', json=receipt).json()['ok']
+    assert client.get('/api/snapshot').json()['ai']['activeTask']['needsAttention']
+    assert client.post('/api/control', json={**receipt, 'alertSeq': second['alertSeq']}).json()['ok']
 
 
 @pytest.mark.parametrize(('preset', 'status', 'has_music'), [
@@ -939,6 +1643,7 @@ def test_demo_presets(client, preset, status, has_music):
     assert client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': preset}).json()['ok']
     snapshot = client.get('/api/snapshot').json()
     assert snapshot['meta']['demoMode'] is True
+    assert snapshot['meta']['demoPreset'] == preset
     weather = snapshot['weather']
     assert (weather['available'], weather['tempC'], weather['condition'], weather['label'], weather['city']) == (
         True, 21, 'clear', '晴', '本地')
@@ -982,6 +1687,37 @@ def test_websocket_ticks_and_pushes_commands_and_events(client):
         assert not ws.receive_json()['meta']['demoMode']
         client.post('/api/ai-event', json={'provider': 'claude', 'id': 'ws-test', 'status': 'completed'})
         assert ws.receive_json()['ai']['activeTask']['id'] == 'ws-test'
+
+
+def test_compact_websocket_reconnect_and_clear_lyrics(client):
+    client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': 'music'})
+    with client.websocket_connect('/ws?compact=1') as ws:
+        first = ws.receive_json()
+        assert first['media']['lyrics'] and first['media']['audioOutputs']
+        assert first['meta']['demoPreset'] == 'music'
+        heartbeat = ws.receive_json()['delta']
+        assert 'lyrics' not in heartbeat['media'] and 'audioOutputs' not in heartbeat['media']
+        assert heartbeat['media']['positionMs'] > first['media']['positionMs']
+        assert 'daily' not in heartbeat and 'weather' not in heartbeat
+        ws.send_json({'type': 'media_next'})
+        change = ws.receive_json()['delta']['media']
+        assert change['lyrics'] == [] and change['lyricsStatus'] == 'none'
+        assert change['coverDataUrl'] is None
+        assert change['title'] != first['media']['title']
+
+    with client.websocket_connect('/ws?compact=1') as ws:
+        fresh = ws.receive_json()
+        assert fresh['media']['lyrics'] == [] and fresh['media']['audioOutputs']
+        assert fresh['meta']['demoPreset'] == 'music' and fresh['media']['coverDataUrl'] is None
+        assert fresh['media']['title'] == change['title']
+        ws.send_json({'type': 'media_prev'})
+        assert ws.receive_json()['delta']['media']['lyrics'] == first['media']['lyrics']
+        ws.send_json({'type': 'demo_mode', 'enabled': False})
+        cleared = ws.receive_json()['delta']
+        assert cleared['media']['coverDataUrl'] is None and cleared['media']['lyrics'] == []
+        assert cleared['meta']['demoMode'] is False
+        assert cleared['meta']['demoPreset'] is None
+    assert 'lyrics' in client.get('/api/snapshot').json()['media']
 
 
 def test_antigravity_checklist_survives_tool_calls_and_completion():
@@ -1213,6 +1949,25 @@ def test_netease_upcoming_tracks(tmp_path):
     assert upcoming_track_metas('41', 1, tmp_path) == [('42', 'Next', 'Band', 'Album', 123456, cover)]
     assert upcoming_tracks('43', webdata_dir=tmp_path) == [('44', '')]
     assert upcoming_tracks('44', webdata_dir=tmp_path) == upcoming_tracks('unknown', webdata_dir=tmp_path) == []
+
+
+def test_queue_read_shared_until_playlist_changes(tmp_path, monkeypatch):
+    path = tmp_path / 'playingList'
+    path.write_text('{"list":[{"id":41},{"id":42}]}', encoding='utf-8')
+    reads = []
+    read_text = Path.read_text
+
+    def count_read(self, *args, **kwargs):
+        reads.append(self)
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', count_read)
+    assert upcoming_tracks('41', webdata_dir=tmp_path) == [('42', '')]
+    assert upcoming_track_metas('41', webdata_dir=tmp_path)[0][0] == '42'
+    assert reads == [path]
+    path.write_text('{"list":[{"id":41},{"id":1234}]}', encoding='utf-8')
+    assert upcoming_tracks('41', webdata_dir=tmp_path) == [('1234', '')]
+    assert reads == [path, path]
 
 
 def _fake_smtc_session(source, playing=True, title='Track'):
@@ -1660,6 +2415,129 @@ def test_media_only_falls_back_after_hd_failure(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
+def test_lyrics_publish_without_waiting_for_poll_and_ignore_late_previous_track(monkeypatch):
+    async def run():
+        started, release, updated = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        titles = iter(('Previous', 'Current'))
+
+        async def collect():
+            return MediaState(is_available=True, title=next(titles))
+
+        async def fetch(title, *_):
+            if title == 'Previous':
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    # An old provider may still finish a request after cancellation.
+                    pass
+            else:
+                await release.wait()
+            return 'synced', [LyricLine(time_ms=0, text=title)]
+
+        state = AirDesk(18720, SimpleNamespace(fetch=fetch))
+        monkeypatch.setattr(state.media, 'collect', collect)
+        state.subscribers.add(updated)
+        try:
+            await state.poll_media()
+            await asyncio.wait_for(started.wait(), 1)
+            await state.poll_media()
+            assert state.live_media.title == 'Current' and state.live_media.lyrics_status == 'loading'
+            updated.clear()
+            state.live_media = state.live_media.model_copy(update={'cover_data_url': 'hd', 'volume': 27})
+            release.set()
+            await asyncio.wait_for(updated.wait(), 1)
+            assert state.live_media.lyrics[0].text == 'Current'
+            assert (state.live_media.cover_data_url, state.live_media.volume) == ('hd', 27)
+        finally:
+            await state.close()
+
+    asyncio.run(run())
+
+
+def test_rapid_skips_retain_only_current_and_next_two_lyrics(monkeypatch):
+    async def run():
+        release = asyncio.Event()
+        calls, running = [], set()
+
+        async def fetch(title, artist, album, duration_ms, song_id):
+            calls.append(song_id)
+            running.add(song_id)
+            try:
+                await release.wait()
+                return 'synced', [LyricLine(time_ms=0, text=song_id)]
+            finally:
+                running.remove(song_id)
+
+        def queue(song_id, limit):
+            return [(str(int(song_id) + i), 'Next', '', '', 0, '') for i in range(1, limit + 1)]
+
+        state = AirDesk(18720, SimpleNamespace(fetch=fetch))
+
+        async def collect():
+            return MediaState(is_available=True, is_playing=True, title='Track', source_app='cloudmusic.exe')
+
+        monkeypatch.setattr(state.media, 'collect', collect)
+        monkeypatch.setattr('backend.main.upcoming_track_metas', queue)
+        try:
+            for track in range(40, 58):
+                state.media.last_netease_song_id = str(track)
+                await state.poll_media()
+                await state._lyric_queue_job
+                await asyncio.sleep(0)
+            assert len(running) == 3
+            assert running == {'57', '58', '59'}
+            assert calls.count('57') == 1
+            release.set()
+            await asyncio.wait_for(state._lyric_job, 1)
+            assert state.live_media.lyrics[0].text == '57'
+        finally:
+            await state.close()
+        assert not running
+
+    asyncio.run(run())
+
+
+def test_late_cancelled_prefetch_cannot_replace_new_lookup(monkeypatch):
+    async def run():
+        first_started, late, latest = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def fetch(*_):
+            if not first_started.is_set():
+                first_started.set()
+                try:
+                    await latest.wait()
+                except asyncio.CancelledError:
+                    await late.wait()
+                    return 'synced', [LyricLine(time_ms=0, text='old')]
+            await latest.wait()
+            return 'synced', [LyricLine(time_ms=0, text='new')]
+
+        def queue(song_id, limit):
+            return [('42', 'Next', '', '', 0, '')] if song_id == '41' else []
+
+        monkeypatch.setattr('backend.main.upcoming_track_metas', queue)
+        state = AirDesk(18720, SimpleNamespace(fetch=fetch))
+        try:
+            await state._prefetch_upcoming_lyrics('41')
+            await asyncio.wait_for(first_started.wait(), 1)
+            previous = state._lyric_prefetch_jobs['42']
+            await state._prefetch_upcoming_lyrics('53')
+            await state._prefetch_upcoming_lyrics('41')
+            late.set()
+            await asyncio.wait_for(previous, 1)
+            assert state._cached_prefetched_lyrics('42') is None
+            latest.set()
+            await asyncio.wait_for(state._lyric_prefetch_jobs['42'], 1)
+            assert state._cached_prefetched_lyrics('42')[1][0].text == 'new'
+        finally:
+            late.set()
+            latest.set()
+            await state.close()
+
+    asyncio.run(run())
+
+
 def test_upcoming_lyrics_are_ready_on_first_poll_after_skip(monkeypatch):
     async def run():
         calls = []
@@ -1702,6 +2580,7 @@ def test_upcoming_lyrics_are_ready_on_first_poll_after_skip(monkeypatch):
 
 
 TABLET_SERIAL = '123'
+TABLET_ALL = TabletEcoOptions(refresh_60hz=True)
 TABLET_GETS = [
     ('global', 'wifi_on', '2\n'), ('global', 'bluetooth_on', '1'),
     ('global', 'zen_mode', '2'), ('global', 'auto_sync', 'null\n'),
@@ -1725,6 +2604,8 @@ TABLET_RESTORE = [
     ('settings', 'put', 'system', 'hw_screen_refresh_rate', '144'),
 ]
 TABLET_SUMMARY = ['已清理后台缓存', '已开启勿扰', '刷新率已降至 60Hz', '已暂停 Wi-Fi', '已暂停蓝牙', '已暂停自动同步']
+
+TABLET_DEFAULT_SUMMARY = TABLET_SUMMARY[:2] + TABLET_SUMMARY[3:]
 
 
 @pytest.fixture
@@ -1769,7 +2650,7 @@ def _tablet_calls(commands):
 
 def test_tablet_power_apply_restore_and_preserve_originals(tablet):
     async def run():
-        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_SUMMARY)
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL) == (True, TABLET_SUMMARY)
         assert tablet.calls == _tablet_calls([('settings', 'get', ns, key) for ns, key, _ in TABLET_GETS] + TABLET_APPLY)
         original = json.loads(tablet.backup.read_text(encoding='utf-8'))[TABLET_SERIAL]
         assert original == {
@@ -1783,8 +2664,10 @@ def test_tablet_power_apply_restore_and_preserve_originals(tablet):
         tablet.values = {key: '0' for key in tablet.values}
         manager = TabletPowerManager(tablet.backup, tablet.run)
         tablet.calls.clear()
-        assert await manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_SUMMARY)
-        assert tablet.calls == _tablet_calls(TABLET_APPLY)
+        assert await manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL) == (True, TABLET_SUMMARY)
+        reads = [('settings', 'get', 'global', k) for k in ('zen_mode', 'wifi_on', 'bluetooth_on', 'auto_sync')]
+        # Radios and sync stayed off. Only DND and the requested display cap need reapplying.
+        assert tablet.calls == _tablet_calls(reads[:1] + TABLET_APPLY[1:6] + reads[1:])
         assert json.loads(tablet.backup.read_text(encoding='utf-8'))[TABLET_SERIAL] == original
         tablet.calls.clear()
         assert await manager.restore(tablet.adb, TABLET_SERIAL)
@@ -1795,9 +2678,27 @@ def test_tablet_power_apply_restore_and_preserve_originals(tablet):
     asyncio.run(run())
 
 
+def test_eco_reconnect_keeps_cached_apps_and_avoids_redundant_changes(tablet):
+    async def run():
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_DEFAULT_SUMMARY)
+        for k in ('wifi_on', 'bluetooth_on', 'zen_mode', 'auto_sync'):
+            tablet.values['global', k] = '1' if k == 'zen_mode' else '0'
+        manager = TabletPowerManager(tablet.backup, tablet.run)
+        tablet.calls.clear()
+        assert await manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_DEFAULT_SUMMARY)
+        assert len(tablet.calls) == 4 and all(c[3:5] == ('settings', 'get') for c in tablet.calls)
+        # Switching background reduction off and back on starts a fresh activation.
+        await manager.apply_eco(tablet.adb, TABLET_SERIAL, TabletEcoOptions(background_sync=False))
+        tablet.calls.clear()
+        await manager.apply_eco(tablet.adb, TABLET_SERIAL)
+        assert tablet.calls.count(_tablet_calls([TABLET_APPLY[0]])[0]) == 1
+
+    asyncio.run(run())
+
+
 def test_tablet_power_selective_apply_and_restore(tablet):
     async def run():
-        options = TabletEcoOptions(wifi=False, bluetooth=False, background_sync=False)
+        options = TabletEcoOptions(wifi=False, bluetooth=False, background_sync=False, refresh_60hz=True)
         assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (True, TABLET_SUMMARY[1:3])
         reads = [('settings', 'get', ns, key) for ns, key, _ in TABLET_GETS]
         assert tablet.calls == _tablet_calls(reads + TABLET_APPLY[1:6])
@@ -1811,12 +2712,14 @@ def test_tablet_power_selective_apply_and_restore(tablet):
 
 def test_tablet_power_hot_restore_wifi_keeps_other_items_active(tablet):
     async def run():
-        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_SUMMARY)
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL) == (True, TABLET_SUMMARY)
         tablet.calls.clear()
         without_wifi = [item for item in TABLET_SUMMARY if item != '已暂停 Wi-Fi']
-        options = TabletEcoOptions(wifi=False)
+        options = TabletEcoOptions(wifi=False, refresh_60hz=True)
         assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (True, without_wifi)
-        assert tablet.calls == _tablet_calls([TABLET_RESTORE[0]] + TABLET_APPLY[:6] + TABLET_APPLY[7:])
+        reads = [('settings', 'get', 'global', k) for k in ('zen_mode', 'bluetooth_on', 'auto_sync')]
+        assert tablet.calls == _tablet_calls([TABLET_RESTORE[0], reads[0]] + TABLET_APPLY[1:6]
+                                              + [reads[1], TABLET_APPLY[7], reads[2], TABLET_APPLY[8]])
         tablet.calls.clear()
         # Reload the journal and verify Wi-Fi is not restored twice.
         manager = TabletPowerManager(tablet.backup, tablet.run)
@@ -1832,7 +2735,7 @@ def test_tablet_power_all_options_off_restores_and_retries_on_failure(tablet):
         options = TabletEcoOptions(wifi=False, bluetooth=False, refresh_60hz=False, dnd=False, background_sync=False)
         assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (True, [])
         assert tablet.calls == []
-        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL) == (True, TABLET_SUMMARY)
+        assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL) == (True, TABLET_SUMMARY)
         tablet.reachable = False
         assert await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, options) == (False, [])
         assert tablet.manager.has_backup(TABLET_SERIAL)
@@ -1846,7 +2749,7 @@ def test_tablet_power_all_options_off_restores_and_retries_on_failure(tablet):
 
 
 def test_tablet_power_unreachable_restore_retains_backup(tablet, monkeypatch):
-    asyncio.run(tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL))
+    asyncio.run(tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL))
     backup = tablet.backup.read_bytes()
     tablet.reachable = False
     tablet.calls.clear()
@@ -1863,7 +2766,7 @@ def test_tablet_power_unreachable_restore_retains_backup(tablet, monkeypatch):
 
 def test_tablet_power_failed_backup_read_does_not_mutate(tablet):
     tablet.values['global', 'wifi_on'] = None
-    assert asyncio.run(tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL)) == (False, [])
+    assert asyncio.run(tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL)) == (False, [])
     assert tablet.calls == _tablet_calls([('settings', 'get', 'global', 'wifi_on')])
     assert not tablet.backup.exists()
 
@@ -1877,7 +2780,7 @@ def test_tablet_power_pending_refresh_recovers_after_crash(tablet):
             return await tablet.run(exe, *args)
 
         with pytest.raises(RuntimeError, match='interrupted refresh write'):
-            await TabletPowerManager(tablet.backup, interrupt).apply_eco(tablet.adb, TABLET_SERIAL)
+            await TabletPowerManager(tablet.backup, interrupt).apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL)
         persisted = json.loads(tablet.backup.read_text(encoding='utf-8'))[TABLET_SERIAL]
         assert persisted['touched_refresh_keys'] == []
         assert persisted['pending_refresh_keys'] == ['system:peak_refresh_rate']
@@ -1909,7 +2812,9 @@ def test_airdesk_usb_eco_auto_apply_and_close(tablet, monkeypatch):
             assert event.is_set()
             assert (meta.usb_connected, meta.device_model) == (True, 'Test Tablet')
             assert meta.tablet_eco_mode and meta.tablet_eco_applied
-            assert meta.tablet_eco_summary == TABLET_SUMMARY
+            assert meta.tablet_eco_summary == TABLET_DEFAULT_SUMMARY
+            assert not meta.tablet_eco_options.refresh_60hz
+            assert not any('refresh_rate' in str(args) for args in tablet.calls)
             tablet.calls.clear()
             event.clear()
             await state.poll_usb()
@@ -1925,7 +2830,7 @@ def test_airdesk_usb_eco_auto_apply_and_close(tablet, monkeypatch):
             await state.poll_usb()
             tablet.calls.clear()
             await state.close()
-            assert tablet.calls == _tablet_calls(TABLET_RESTORE)
+            assert tablet.calls == _tablet_calls(TABLET_RESTORE[:5])
             assert not tablet.manager.has_backup(TABLET_SERIAL)
 
     asyncio.run(run())
@@ -1944,7 +2849,8 @@ def test_airdesk_eco_control_validates_and_toggles(client, tablet):
     assert (response.status_code, response.json()) == (200, {'ok': True, 'status': 'enabled'})
     meta = client.get('/api/snapshot').json()['meta']
     assert meta['tabletEcoMode'] and meta['tabletEcoApplied']
-    assert meta['tabletEcoSummary'] == TABLET_SUMMARY
+    assert meta['tabletEcoSummary'] == TABLET_DEFAULT_SUMMARY
+    assert not meta['tabletEcoOptions']['refresh60hz']
     assert tablet.manager.has_backup(TABLET_SERIAL)
     response = client.post('/api/control', json={**request, 'enabled': False})
     assert (response.status_code, response.json()) == (200, {'ok': True, 'status': 'restored'})
@@ -1952,6 +2858,54 @@ def test_airdesk_eco_control_validates_and_toggles(client, tablet):
     assert not meta['tabletEcoMode'] and not meta['tabletEcoApplied']
     assert meta['tabletEcoSummary'] == []
     assert not tablet.manager.has_backup(TABLET_SERIAL)
+
+
+def test_eco_partial_apply_and_restore_retry_after_reconnect(client, tablet, monkeypatch):
+    state = client.app.state.airdesk
+    state.usb.last_executable, state.usb.last_serial = tablet.adb, TABLET_SERIAL
+    state.tablet_eco_options = TABLET_ALL
+    failed = {('svc', 'bluetooth', 'disable')}
+
+    async def run(exe, *args):
+        if args[3:] in failed:
+            return None
+        return await tablet.run(exe, *args)
+
+    state.tablet_power = TabletPowerManager(tablet.backup, run)
+    request = {'type': 'tablet_eco_mode', 'enabled': True}
+    assert client.post('/api/control', json=request).json() == {'ok': False, 'status': 'partial'}
+    meta = client.get('/api/snapshot').json()['meta']
+    assert not meta['tabletEcoApplied'] and meta['tabletEcoStatus'] == 'partial'
+    assert '已暂停蓝牙' not in meta['tabletEcoSummary']
+
+    async def check(force_verify=False):
+        state.usb.last_serial = TABLET_SERIAL if tablet.connected else None
+        return tablet.connected, 'Tablet' if tablet.connected else None
+
+    monkeypatch.setattr(state.usb, 'check', check)
+    failed.clear()
+    tablet.calls.clear()
+    state._eco_retry_at = 0
+    client.portal.call(state.poll_usb)
+    assert tablet.calls == _tablet_calls([('svc', 'bluetooth', 'disable')])
+    assert state.snapshot().meta.tablet_eco_applied
+
+    tablet.connected = False
+    client.portal.call(state.poll_usb)
+    request['enabled'] = False
+    assert client.post('/api/control', json=request).json() == {'ok': False, 'status': 'restore_pending'}
+    tablet.connected = True
+    failed.add(TABLET_RESTORE[-1])
+    client.portal.call(state.poll_usb)
+    assert client.post('/api/control', json=request).json() == {'ok': False, 'status': 'restore_failed'}
+    assert tablet.manager.has_backup(TABLET_SERIAL)
+    tablet.calls.clear()
+    failed.clear()
+    client.portal.call(state.poll_usb)
+    assert tablet.calls == _tablet_calls([TABLET_RESTORE[-1]])
+    assert state.snapshot().meta.tablet_eco_status == 'restored'
+    assert not tablet.manager.has_backup(TABLET_SERIAL)
+    assert client.post('/api/control', json=request).json() == {'ok': True, 'status': 'off'}
 
 
 def test_airdesk_eco_options_control_persists_and_hot_syncs(client, tablet):
@@ -1983,17 +2937,25 @@ def test_airdesk_eco_options_control_persists_and_hot_syncs(client, tablet):
         return meta
 
     set_mode(False)
-    options = TabletEcoOptions(refresh_60hz=False)
+    options = TabletEcoOptions()
     assert not set_options(options)['tabletEcoMode']
     assert tablet.calls == []
     set_mode(True)
     assert state._eco_applied_serial == TABLET_SERIAL
+    # Enabling a cap later must snapshot the then-current policy, not the USB connection time.
+    tablet.values['system', 'peak_refresh_rate'] = '90'
+    tablet.calls.clear()
+    assert set_options(TABLET_ALL)['tabletEcoSummary'] == TABLET_SUMMARY
+    reads = [('settings', 'get', ns, key) for ns, key, _ in TABLET_GETS[4:]]
+    assert tablet.calls == _tablet_calls(reads + TABLET_APPLY[3:6])
+    tablet.calls.clear()
+    assert set_options(options)['tabletEcoSummary'] == TABLET_DEFAULT_SUMMARY
+    assert tablet.calls == _tablet_calls([('settings', 'put', 'system', 'peak_refresh_rate', '90'), TABLET_RESTORE[-1]])
     tablet.calls.clear()
     meta = set_options(options.model_copy(update={'wifi': False}))
     assert meta['tabletEcoApplied'] and not meta['tabletEcoOptions']['refresh60hz']
     assert '已暂停 Wi-Fi' not in meta['tabletEcoSummary']
-    assert tablet.calls[0] == _tablet_calls([TABLET_RESTORE[0]])[0]
-    assert _tablet_calls([('svc', 'wifi', 'disable')])[0] not in tablet.calls
+    assert tablet.calls == _tablet_calls([TABLET_RESTORE[0]])
     set_mode(False)
 
 
@@ -2004,7 +2966,7 @@ def test_airdesk_usb_recovers_stale_backup_with_eco_disabled(tablet, monkeypatch
     monkeypatch.setattr(UsbManager, '_adb', staticmethod(tablet.run))
 
     async def run():
-        await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL)
+        await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL)
         tablet.calls.clear()
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(404))) as http:
             state = AirDesk(18721, LyricsProvider(http), http)
@@ -2119,6 +3081,43 @@ def test_tablet_app_install_and_dual_track_launch(monkeypatch, tmp_path):
     assert any(args[:4] == ['shell', 'am', 'start', '-n'] and 'com.airdesk.display/.MainActivity' in args for _, args in calls)
     assert usb_manager.open_tablet_browser(adb, 18720, serial='DEV1')
     assert any('android.intent.action.VIEW' in args for _, args in calls)
+    assert all(serial == 'DEV1' for serial, _ in calls)
+
+
+def test_first_usb_binding_waits_for_unambiguous_target(tablet, monkeypatch):
+    from backend import usb_manager
+    from scripts import launch_airdesk
+
+    monkeypatch.setattr(usb_manager, 'locate_adb', lambda _: tablet.adb)
+    devices = 'PHONE device model:Primary_Phone\n123 device model:Test_Tablet\n'
+
+    async def adb(exe, *args):
+        if args == ('devices', '-l'):
+            return devices
+        return await tablet.run(exe, *args)
+
+    manager = UsbManager(18720)
+    monkeypatch.setattr(manager, '_adb', adb)
+    assert asyncio.run(manager.check()) == (False, None)
+    assert manager.selection_required and manager.last_serial is None
+    assert not manager.config_path.exists() and not tablet.calls
+    monkeypatch.setattr(usb_manager.subprocess, 'run', lambda *a, **kw: pytest.fail('untargeted adb'))
+    assert not usb_manager.open_tablet_browser(tablet.adb, 18720)
+    assert not usb_manager.open_tablet_app(tablet.adb, 18720)[0]
+    assert not usb_manager.install_tablet_app(tablet.adb, tablet.adb)[0]
+
+    devices = '123 device model:Test_Tablet\n'
+    assert asyncio.run(manager.check()) == (True, 'Test Tablet')
+    assert not manager.selection_required
+    devices = 'PHONE device model:Primary_Phone\n' + devices
+    assert asyncio.run(manager.resolve_device(tablet.adb))[0] == TABLET_SERIAL
+    targets = []
+    monkeypatch.setattr(launch_airdesk, 'open_tablet_app',
+                        lambda *a, serial, **kw: (targets.append(serial), 'not_installed'))
+    monkeypatch.setattr(launch_airdesk, 'open_tablet_browser',
+                        lambda *a, serial: targets.append(serial) is None)
+    assert launch_airdesk._try_open_on_tablet(tablet.adb, 18720, manager.last_serial)
+    assert targets == [TABLET_SERIAL, TABLET_SERIAL]
 
 
 def test_usb_binding_and_failed_reverse_skip_eco(tablet, monkeypatch):
@@ -2199,7 +3198,7 @@ def test_tablet_restore_partial_retry_only_pending_items(tablet):
         return await tablet.run(exe, *args)
 
     async def run():
-        assert (await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL))[0]
+        assert (await tablet.manager.apply_eco(tablet.adb, TABLET_SERIAL, TABLET_ALL))[0]
         # Wi-Fi can report '2' after enabling; Bluetooth must report exactly '1'.
         tablet.values['global', 'bluetooth_on'] = '2'
         backup = tablet.manager._load()
@@ -2276,6 +3275,7 @@ def test_lan_pin_guard_and_websocket_origin(client, monkeypatch):
 
 def test_native_audio_switch_refreshes_endpoint_on_worker(monkeypatch, tmp_path):
     import comtypes
+    from comtypes.automation import VT_LPWSTR
     from pycaw.api.policyconfig import IPolicyConfig
     from pycaw.pycaw import AudioUtilities
 
@@ -2286,6 +3286,16 @@ def test_native_audio_switch_refreshes_endpoint_on_worker(monkeypatch, tmp_path)
 
         def GetId(self):
             return self.id
+
+        def OpenPropertyStore(self, mode):
+            assert mode == 0
+            return self
+
+        def GetValue(self, key):
+            if self.id == 'Q24' and key.pid == 14:
+                raise OSError('FriendlyName unavailable')
+            assert key.pid == (2 if self.id == 'Q24' else 14)
+            return SimpleNamespace(vt=VT_LPWSTR, GetValue=lambda: self.FriendlyName, clear=lambda: None)
 
         def Activate(self, *_):
             assert threading.current_thread().name.startswith('audio')
@@ -2326,16 +3336,19 @@ def test_native_audio_switch_refreshes_endpoint_on_worker(monkeypatch, tmp_path)
 
     monkeypatch.setattr(AudioUtilities, 'GetDeviceEnumerator', lambda: SimpleNamespace(
         EnumAudioEndpoints=enumerate_endpoints, GetDefaultAudioEndpoint=lambda *_: active))
-    monkeypatch.setattr(AudioUtilities, 'GetSpeakers', lambda: active)
-    monkeypatch.setattr(AudioUtilities, 'CreateDevice', lambda device: device)
     monkeypatch.setattr(comtypes, 'CoCreateInstance', create_policy)
 
     async def run():
+        nonlocal active
         collector = MediaCollector(tmp_path)
         try:
             assert await collector.poll_audio() == (60, False)
             assert [device.kind for device in collector.audio_outputs] == ['headphones', 'speaker', 'display', 'virtual']
             assert collector.audio_outputs[-1].is_default
+            assert collector.audio_outputs[2].name == 'Q24 HDMI'
+            active = devices[1]  # external Windows switch before the normal list refresh
+            assert await collector.poll_audio() == (30, False)
+            assert collector.active_audio_output_id == 'Q24' and collector.audio_outputs[2].is_default
             assert not await collector.set_audio_output('unknown') and not roles
             assert await collector.set_audio_output('Headphones') and roles == [0, 1, 2]
             assert collector.active_audio_output_id == 'Headphones' and collector.audio_state == (20, False)

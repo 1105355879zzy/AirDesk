@@ -1,0 +1,349 @@
+.ad-island-slot {
+  --island-light: color-mix(in srgb, var(--scene-light) 49%, #e2f4fa);
+}
+.ad-island-shade {
+  background: linear-gradient(#04070c96, #06091042 65%);
+}
+.ad-island-shade:disabled { opacity: 0; pointer-events: none; visibility: hidden; }
+main:has(.ad-island-slot[data-expanded=true]) .ad-view-layer[aria-hidden=false] [data-page-copy] {
+  opacity: .2;
+}
+.ad-island-slot[data-expanded=true] .ad-island-capsule {
+  position: absolute; visibility: hidden; pointer-events: none;
+}
+.ad-island-slot :is(.ad-island-capsule, .ad-island-panel) {
+  backdrop-filter: none;
+  background:
+    radial-gradient(85% 130% at 0 0, color-mix(in srgb, var(--scene-light) 11%, transparent), transparent),
+    linear-gradient(150deg, #171d26fa, #0b1018fa 82%);
+  border-color: #d7e4ff21;
+  box-shadow: inset 0 1px #e6f6ff0a, 0 8px 28px -14px #010409a6;
+}
+.ad-island-panel {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  max-height: calc(100dvh - 32px);
+  transform-origin: center top;
+}
+.ad-island-panel[inert] {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+}
+.ad-island-panel[data-alone=true] { width: min(428px, 100vw - 24px); }
+.ad-island-panel[data-alone=true] .ad-island-timer { background: none; padding: 8px 12px 12px; }
+.ad-island-panel[data-alone=true] .ad-island-clock-line {
+  width: calc(100% - 42px);
+  min-height: 56px;
+  gap: 13px;
+}
+.ad-island-panel[data-alone=true] .ad-island-clock-line time {
+  font-size: clamp(18px, 4vw, 24px);
+  font-weight: 400;
+  letter-spacing: .02em;
+}
+.ad-island-panel[data-alone=true] .ad-timer-title {
+  font-size: 16px;
+  line-height: 1.45;
+}
+.ad-island-fold {
+  position: absolute; top: 22px; right: 10px; display: grid;
+  width: 44px; height: 44px; place-items: center;
+  color: #c7d7e0; border-radius: 50%;
+}
+.ad-island-fold svg { transform: rotate(180deg); }
+.ad-island-fold:active { background: #fff1; }
+.ad-island-next { display: flex; align-items: baseline; gap: 12px; padding-block: 10px 6px; }
+.ad-island-next span { flex: none; color: #a4b4c3; font-size: 12px; }
+.ad-island-next strong {
+  color: #e2eaf4; font-size: 14px; font-weight: 450; overflow-wrap: anywhere; line-height: 1.55;
+}
+button.ad-island-next {
+  min-height: 44px; align-items: center; width: 100%; text-align: left;
+  margin-top: 7px; padding: 8px 3px; border-block: 1px solid #cbe4fe18;
+}
+button.ad-island-next > :last-child {
+  display: flex; gap: 9px; align-items: center;
+  margin-left: auto; color: var(--island-light);
+}
+button.ad-island-next:active { background: #d3e5ff0e; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes ad-island-detail {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: none; }
+  }
+  /* Let the details leave before the song and compact status become
+     legible. These delays affect paint only, never the next tap. */
+  .ad-island-panel { transition: opacity .15s ease-out; }
+  .ad-island-panel[inert] { transition: opacity .135s ease-out; }
+  main:has(.ad-island-panel[inert]) .ad-view-layer[aria-hidden=false]:not([inert]) [data-page-copy] {
+    transition-delay: 60ms;
+  }
+  @keyframes ad-island-return { from { opacity: 0; } }
+  .ad-island-slot:has(.ad-island-panel[inert]) .ad-island-capsule {
+    animation: ad-island-return .115s ease-out .054s backwards;
+  }
+  .ad-island-panel :is(.ad-island-clock-line, .ad-island-timer-actions, .ad-island-next, .ad-task-heading, .ad-task-body) {
+    animation: ad-island-detail .17s ease-out .014s backwards;
+  }
+  .ad-island-shade { transition: opacity .18s ease-out; }
+  .ad-island-shade:disabled { transition: opacity .18s ease-out, visibility 0s .18s; }
+}
+.ad-island-timer, .ad-task-heading { flex-shrink: 0; }
+.ad-island-active-timer, .ad-island-clock > svg:first-child,
+.ad-island-clock-line > svg { color: var(--island-light); }
+.ad-island-clock, .ad-island-clock-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  color: #e0e8f1;
+  font-size: 14px;
+}
+.ad-island-clock { position: absolute; inset: 0; padding: 0 14px 0 10px; }
+.ad-island-clock svg, .ad-island-clock-line svg { flex: none; }
+.ad-timer-result {
+  margin-left: auto;
+  flex: none;
+  color: var(--island-light);
+  letter-spacing: .04em;
+}
+main[data-trying] .ad-island-capsule .lucide-chevron-down { display: none; }
+.ad-island-clock time, .ad-island-clock-line time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  letter-spacing: .04em;
+  color: #f5f9ff;
+}
+.ad-island-timer {
+  border-radius: 18px;
+  padding: 8px 14px 12px;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--scene-light) 7%, transparent), #b3cef906);
+}
+.ad-island-clock-line {
+  border-radius: 10px;
+  width: 100%;
+  min-height: 48px;
+  min-width: 0;
+  flex: 1;
+}
+.ad-island-clock-line small {
+  display: flex; align-items: center; gap: 3px;
+  font-size: 12px; color: #adbecc; font-variant-numeric: tabular-nums;
+}
+.ad-timer-brief { display: none; }
+.ad-timer-title { display: block; overflow-wrap: anywhere; text-wrap: balance; line-height: 1.35; }
+.ad-island-clock-line time { font-size: 20px; }
+.ad-island-timer button.ad-island-clock-line:active { background: #b7e4ee12; scale: .99; }
+.ad-island-timer-actions { min-width: 0; white-space: nowrap; justify-content: flex-end; }
+.ad-island-timer-actions button:first-child { flex: none; }
+.ad-island-timer-actions button { font-size: 13px; }
+.ad-island-timer[data-state=finished] .ad-island-timer-actions button:first-child {
+  background: transparent;
+  color: #b5c4d1;
+  margin-right: auto;
+}
+.ad-island-timer[data-state=finished] .ad-island-timer-actions button:last-child,
+.ad-island-timer[data-state=paused] .ad-island-timer-actions button:first-child {
+  background: var(--island-light);
+  color: #101721;
+  font-weight: 550;
+}
+.ad-island-timer[data-state=finished] .ad-island-timer-actions button span {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+@media (max-width: 399px), (max-height: 520px) and (orientation: landscape) {
+  .ad-island-timer-actions { gap: 5px; }
+  .ad-island-timer-actions button { padding-inline: 9px; gap: 4px; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .ad-island-timer .ad-island-timer-actions { max-width: 52%; }
+}
+@media (max-width: 539px) and (orientation: portrait) {
+  .ad-island-clock { gap: 6px; padding-inline: 8px 10px; font-size: 13px; }
+  .ad-island-clock time { font-size: 14px; }
+}
+@media (max-width: 359px) and (orientation: portrait) {
+  .ad-timer-name { display: none; }
+  .ad-timer-brief { display: inline; }
+  .ad-island-clock { gap: 4px; padding: 0 8px; }
+  .ad-island-clock time { letter-spacing: 0; }
+}
+@media (max-width: 359px), (max-height: 389px) and (orientation: landscape) {
+  .ad-island-clock-line { gap: 6px; }
+  .ad-island-clock-line time { font-size: 16px; }
+  .ad-island-clock-line > svg { width: 26px; }
+}
+.ad-task-heading {
+  display: flex;
+  align-items: center;
+  padding: 2px 0 6px 14px;
+  color: #dce3ee;
+  font-size: 14px;
+  font-weight: 500;
+}
+.ad-task-heading button {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 16px;
+  font-size: 12px;
+  font-weight: 400;
+}
+.ad-task-next { color: #f3c58c; margin-left: 8px; padding: 0 10px; }
+.ad-task-privacy { color: #b8c1cf; padding: 0 10px; margin-left: auto; min-width: 44px; }
+.ad-task-privacy[aria-checked="true"] { color: #9bdfcd; }
+.ad-task-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.ad-task-detail, .ad-task-list {
+  min-width: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff29 transparent;
+}
+.ad-task-detail::-webkit-scrollbar, .ad-task-list::-webkit-scrollbar { width: 4px; height: 4px; }
+.ad-task-detail::-webkit-scrollbar-thumb, .ad-task-list::-webkit-scrollbar-thumb {
+  background-color: #ffffff29;
+  border-radius: 10px;
+}
+.ad-task-list {
+  display: flex;
+  flex: none;
+  padding: 0 4px 6px;
+  gap: 6px;
+  overflow: auto hidden;
+  scroll-snap-type: x proximity;
+  touch-action: pan-x;
+}
+.ad-task-list button {
+  position: relative;
+  flex: 1 0 192px;
+  text-align: left;
+  font-size: 13px;
+  padding: 12px;
+  color: #c3cbd7;
+  min-width: 0;
+  border-radius: 15px;
+  scroll-snap-align: center;
+  transition: background-color .16s;
+}
+.ad-task-list button[aria-pressed="true"] {
+  background: #d6e4fa15;
+  color: #f5f9ff;
+}
+.ad-task-list button[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--task-color);
+}
+.ad-island-panel :focus-visible { outline-offset: -2px; }
+.ad-task-detail {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  touch-action: pan-y;
+  padding: 15px 17px;
+  border-radius: 19px;
+  border: 1px solid #e0eaff10;
+  background: #e3edff08;
+}
+.ad-task-title {
+  margin-top: 12px;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+  color: #f4f7fa;
+}
+.ad-task-actions:not(:empty) { display: flex; align-items: center; gap: 16px; margin: 12px 0; }
+.ad-task-steps {
+  padding: 8px 0;
+  border-top: 1px solid #ffffff10;
+}
+.ad-task-steps li { padding-block: 3px; font-size: 13px; }
+@media (hover: hover) {
+  .ad-task-list button:not([aria-pressed="true"]):hover, .ad-task-heading button:hover {
+    background-color: #ffffff0c;
+  }
+}
+@media (orientation: landscape) and (min-width: 560px), (min-width: 960px) {
+  .ad-island-panel[data-multiple="true"] { width: min(736px, 100vw - 36px); }
+  .ad-island-panel[data-multiple="true"] .ad-task-body { flex-direction: row; }
+  .ad-task-list {
+    flex: 0 0 clamp(186px, 31%, 222px);
+    flex-direction: column;
+    overflow: hidden auto;
+    padding: 0 4px;
+    scroll-snap-type: none;
+    touch-action: pan-y;
+    contain: size;
+  }
+  .ad-task-list button { flex: none; }
+  .ad-task-detail { min-height: min(160px, 22dvh); }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .ad-task-heading { padding-block: 0 2px; }
+  .ad-task-detail { padding: 10px 14px; }
+  .ad-task-title { font-size: 15px; margin-top: 7px; }
+  .ad-task-actions:not(:empty) { margin: 6px 0; }
+  .ad-island-timer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 12px;
+    font-size: 12px;
+  }
+  .ad-island-timer > div:last-child { margin-top: 0; flex-shrink: 0; }
+  .ad-island-panel[data-alone=true] .ad-island-timer,
+  .ad-island-timer:has(.ad-island-next) { display: block; }
+  .ad-island-panel[data-alone=true] .ad-island-timer-actions,
+  .ad-island-timer:has(.ad-island-next) .ad-island-timer-actions { max-width: none; margin-top: 8px; }
+  .ad-island-panel[data-alone=false] .ad-island-timer:has(.ad-island-next) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 12px;
+  }
+  .ad-island-panel[data-alone=false] .ad-island-next { grid-area: 2/1/3/3; padding-block: 0; }
+  .ad-island-panel[data-alone=false] button.ad-island-next { margin-top: 0; }
+  .ad-island-panel[data-alone=false] .ad-island-timer:has(.ad-island-next) .ad-island-timer-actions {
+    grid-area: 1/2; margin-top: 0;
+  }
+}
+@media (max-height: 350px) and (orientation: landscape) {
+  .ad-island-panel { margin-top: 6px; max-height: calc(100dvh - 60px); padding-block: 4px; }
+  .ad-task-detail { padding-block: 6px 10px; }
+  .ad-task-title { font-size: 14px; line-height: 1.35; }
+}
+@media (max-width: 539px) and (orientation: portrait) {
+  .ad-task-heading { padding-left: 8px; font-size: 13px; }
+  .ad-task-detail { padding: 13px; }
+  .ad-task-title { font-size: 16px; }
+  .ad-task-list button { flex-basis: 184px; }
+}
+@media (max-width: 359px) {
+  .ad-island-panel[data-alone=true] .ad-island-clock-line { gap: 7px; }
+  .ad-island-panel[data-alone=true] .ad-island-clock-line time { font-size: 16px; }
+  .ad-island-panel[data-alone=true] .ad-timer-title { font-size: 14px; }
+  .ad-island-timer-actions button { font-size: 12px; padding-inline: 7px; }
+  .ad-island-timer-actions button svg { width: 12px; }
+  .ad-task-privacy span { display: none; }
+  .ad-task-next { padding: 0 6px; }
+  .ad-task-detail { padding: 11px; }
+  .ad-island-active-timer svg { display: none; }
+  .ad-island-active-timer { padding-inline: 4px; }
+}

@@ -69,6 +69,7 @@ export interface MediaState {
   positionMs: number;
   durationMs: number;
   positionUpdatedAt: number; // Unix ms when positionMs was sampled
+  seekKey?: string | null;
   lyrics: LyricLine[];
   lyricsStatus: 'none' | 'loading' | 'synced' | 'plain' | 'not_found';
   volume: number; // 0..100
@@ -114,16 +115,33 @@ export interface TabletEcoOptions {
   backgroundSync: boolean;
 }
 
+export type DemoPreset = 'idle' | 'music' | 'ai_working' | 'ai_waiting' | 'ai_done';
+
+export interface TabletBattery {
+  percent: number;
+  status: 'unknown' | 'charging' | 'discharging' | 'not_charging' | 'full';
+  powered: boolean | null;
+  temperatureC: number | null;
+  trendMinutes: number;
+  startPercent: number | null;
+  levelHistory?: [seconds: number, percent: number][];
+}
+
 export interface ConnectionMeta {
   serverTimeMs: number;
   usbConnected: boolean;
+  usbSelectionRequired?: boolean;
   deviceModel?: string;
   port: number;
   demoMode?: boolean;
+  demoPreset?: DemoPreset | null;
   tabletEcoMode?: boolean;
   tabletEcoApplied?: boolean;
+  tabletEcoStatus?: 'off' | 'waiting' | 'applying' | 'enabled' | 'partial' | 'failed'
+    | 'restore_pending' | 'restoring' | 'restore_failed' | 'restored';
   tabletEcoSummary?: string[];
   tabletEcoOptions?: TabletEcoOptions;
+  tabletBattery?: TabletBattery | null;
   buildId?: string;
 }
 
@@ -143,6 +161,8 @@ export interface DailySummary {
   focusMinutes: number;
   focusSessions?: number;
   focusByLabel?: Record<string, number>;
+  focusHistory?: Record<string, { minutes: number; sessions: number }>;
+  activityHistory?: Record<string, { songsPlayed: number; listeningMinutes: number; aiCompleted: number }>;
 }
 
 export interface AirDeskSnapshot {
@@ -161,19 +181,21 @@ export type AirDeskCommand =
   | { type: 'media_play_pause' }
   | { type: 'media_next' }
   | { type: 'media_prev' }
+  | { type: 'media_seek'; positionMs: number; seekKey: string }
   | { type: 'media_volume'; volume: number }
   | { type: 'media_mute_toggle' }
   | { type: 'media_like_toggle' }
   | { type: 'media_set_source'; source: string }
   | { type: 'media_set_audio_output'; deviceId: string }
-  | { type: 'ai_acknowledge'; taskId?: string }
+  | { type: 'ai_acknowledge'; taskId: string; alertSeq: number }
   | {
       type: 'demo_mode';
       enabled: boolean;
-      preset?: 'idle' | 'music' | 'ai_working' | 'ai_waiting' | 'ai_done';
+      preset?: DemoPreset;
     }
   | { type: 'tablet_eco_mode'; enabled: boolean }
   | { type: 'tablet_eco_options'; ecoOptions: TabletEcoOptions }
-  | { type: 'pomodoro_completed'; minutes: number; label?: string };
+  | { type: 'pomodoro_completed'; minutes: number; label?: string }
+  | { type: 'pomodoro_completed'; sessionId: string; durationMs: number; endedAt: number; label: string };
 
 export type ViewMode = 'auto' | 'clock' | 'music' | 'focus';

@@ -1,26 +1,32 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AiTaskStatus } from '../types/airdesk';
+import { readyLights, watchCover } from './coverImage';
+import { coverPalette } from './coverPalette';
 
 type Rgb = readonly [number, number, number];
 
 interface FluidAmbientProps {
+  now: Date;
+  paused: boolean;
   /** Album art used for palette extraction. Ignored when `useCover` is false. */
   coverDataUrl?: string;
+  coverKey: string;
   /** Whether the ambient should follow the cover (music view) or rest in the midnight fallback. */
   useCover: boolean;
   /** Attention tint, from the active AI task when it needs attention. */
   attention: AiTaskStatus | null;
-  ecoMode?: boolean;
 }
 
-function getCircadianPhase(date = new Date()): 'day' | 'dusk' | 'night' {
+export function getCircadianPhase(date = new Date()): keyof typeof CIRCADIAN_FILTER {
   const minutes = date.getHours() * 60 + date.getMinutes();
+  if (minutes >= 5 * 60 + 30 && minutes < 8 * 60) return 'dawn';
   if (minutes >= 8 * 60 && minutes < 17 * 60 + 30) return 'day';
   if (minutes >= 17 * 60 + 30 && minutes < 20 * 60 + 30) return 'dusk';
   return 'night';
 }
 
 const CIRCADIAN_FILTER = {
+  dawn: 'brightness(0.96)',
   day: 'brightness(1.08) saturate(1.05)',
   dusk: 'brightness(1.02) saturate(1.04)',
   night: 'brightness(0.96)',
@@ -39,165 +45,75 @@ const ATTENTION_TINT: Partial<Record<AiTaskStatus, string>> = {
   error: 'rgba(240, 96, 120, 0.12)',
 };
 
-/* ── colour math ─────────────────────────────────────────── */
-
-function rgbToHsl([r, g, b]: Rgb): [number, number, number] {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const l = (max + min) / 2;
-  if (max === min) return [0, 0, l];
-  const d = max - min;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h: number;
-  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
-  else if (max === gn) h = (bn - rn) / d + 2;
-  else h = (rn - gn) / d + 4;
-  return [h / 6, s, l];
-}
-
-function hslToRgb(h: number, s: number, l: number): Rgb {
-  if (s === 0) {
-    const v = Math.round(l * 255);
-    return [v, v, v];
-  }
-  const hue = (p: number, q: number, t0: number): number => {
-    let t = t0;
-    if (t < 0) t += 1;
-    if (t > 1) t -= 1;
-    if (t < 1 / 6) return p + (q - p) * 6 * t;
-    if (t < 1 / 2) return q;
-    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-    return p;
-  };
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  return [
-    Math.round(hue(p, q, h + 1 / 3) * 255),
-    Math.round(hue(p, q, h) * 255),
-    Math.round(hue(p, q, h - 1 / 3) * 255),
-  ];
-}
-
-/** Mute a colour into the nocturnal register: restrained saturation, low lightness. */
-function mute(c: Rgb): Rgb {
-  const [h, s, l] = rgbToHsl(c);
-  return hslToRgb(h, Math.min(0.55, s * 0.78 + 0.06), Math.min(0.4, Math.max(0.2, l * 0.62)));
-}
-
-function hueDistance(a: number, b: number): number {
-  const d = Math.abs(a - b);
-  return Math.min(d, 1 - d);
-}
-
-/** Tiny offscreen-canvas palette extraction (quantised histogram, 2–3 distinct hues). */
-function extractPalette(src: string): Promise<readonly [Rgb, Rgb, Rgb] | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => {
-      try {
-        const size = 32;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          resolve(null);
-          return;
-        }
-        // Explicit dest size makes SVGs without intrinsic dimensions rasterise correctly.
-        ctx.drawImage(img, 0, 0, size, size);
-        const { data } = ctx.getImageData(0, 0, size, size);
-
-        const buckets = new Map<number, { r: number; g: number; b: number; n: number }>();
-        for (let i = 0; i < data.length; i += 4) {
-          if (data[i + 3] < 128) continue;
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-          const bucket = buckets.get(key);
-          if (bucket) {
-            bucket.r += r;
-            bucket.g += g;
-            bucket.b += b;
-            bucket.n += 1;
-          } else {
-            buckets.set(key, { r, g, b, n: 1 });
-          }
-        }
-        if (buckets.size === 0) {
-          resolve(null);
-          return;
-        }
-
-        const ranked = [...buckets.values()]
-          .map((bk) => {
-            const c: Rgb = [bk.r / bk.n, bk.g / bk.n, bk.b / bk.n];
-            const [h, s, l] = rgbToHsl(c);
-            // favour populous, reasonably saturated, mid-light colours
-            const lightPenalty = l < 0.08 || l > 0.92 ? 0.25 : 1;
-            return { c, h, s, score: bk.n * (0.35 + s) * lightPenalty };
-          })
-          .sort((a, b) => b.score - a.score);
-
-        const picked: { c: Rgb; h: number; s: number }[] = [];
-        for (const cand of ranked) {
-          if (picked.length >= 3) break;
-          const distinct = picked.every((p) => hueDistance(p.h, cand.h) > 0.07 || Math.abs(p.s - cand.s) > 0.3);
-          if (distinct) picked.push(cand);
-        }
-        while (picked.length < 3) {
-          const base = picked[0] ?? ranked[0];
-          const [h, s, l] = rgbToHsl(base.c);
-          const shift = picked.length === 1 ? 0.08 : -0.1;
-          const c = hslToRgb((h + shift + 1) % 1, s * 0.9, l * 0.9);
-          picked.push({ c, h: (h + shift + 1) % 1, s });
-        }
-        resolve([mute(picked[0].c), mute(picked[1].c), mute(picked[2].c)]);
-      } catch {
-        // Tainted canvas (e.g. SVG with foreignObject) or decode issues.
-        resolve(null);
-      }
-    };
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
 const rgba = (c: Rgb, a: number): string => `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})`;
+
+// Each light has only seven colour stops. Keep its texture small even on
+// high-DPI tablets; changing the palette should not repaint three screens.
+function SoftLight({ colour, strength }: { colour: Rgb; strength: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const next = useRef<HTMLCanvasElement>(null);
+  const front = useRef(0);
+  useLayoutEffect(() => {
+    const layers = [ref.current!, next.current!];
+    const canvas = layers[front.current];
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const gradient = ctx.createRadialGradient(80, 80, 0, 80, 80, 80);
+    for (const [at, alpha] of [[0, .64], [.12, .61], [.25, .53], [.5, .27], [.7, .1], [.84, .035], [1, 0]]) {
+      gradient.addColorStop(at, rgba(colour, alpha * strength));
+    }
+    ctx.clearRect(0, 0, 160, 160);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 160, 160);
+    front.current = 1 - front.current;
+    canvas.style.opacity = '1';
+    layers[front.current].style.opacity = '0';
+  }, [colour, strength]);
+  const texture = 'absolute -inset-[15%] h-[130%] w-[130%] max-w-none transition-opacity duration-[1150ms] motion-reduce:transition-none';
+  return <>
+    <canvas width={160} height={160} ref={ref} className={texture} />
+    <canvas width={160} height={160} ref={next} className={texture} />
+  </>;
+}
 
 const NOISE_SVG =
   "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")";
 
-export default function FluidAmbient({ coverDataUrl, useCover, attention, ecoMode = false }: FluidAmbientProps) {
-  const [phase, setPhase] = useState(getCircadianPhase);
-  useEffect(() => {
-    const timer = window.setInterval(() => setPhase(getCircadianPhase()), 600_000);
-    return () => window.clearInterval(timer);
-  }, []);
+export default memo(function FluidAmbient({ now, paused, coverDataUrl, coverKey, useCover, attention }: FluidAmbientProps) {
+  const phase = getCircadianPhase(now);
 
-  const [extracted, setExtracted] = useState<{ src: string; palette: readonly [Rgb, Rgb, Rgb] } | null>(null);
+  const [extracted, setExtracted] = useState<{ src: string; palette: readonly [Rgb, Rgb, Rgb]; direct?: boolean } | null>(null);
+  const wasPaused = useRef(paused);
+  const identity = coverDataUrl || `print:${coverKey}`;
+  useLayoutEffect(() => {
+    const entering = wasPaused.current && !paused;
+    wasPaused.current = paused;
+    if (!entering || !useCover || extracted?.src === identity) return;
+    // An opaque scene is already fading out above these lights. Reveal
+    // the prepared colours through that fade, without a second blue wash.
+    const palette = readyLights(coverDataUrl, coverKey);
+    if (palette) setExtracted({ src: identity, palette, direct: true });
+  }, [paused, useCover, identity, coverDataUrl, coverKey, extracted?.src]);
 
   useEffect(() => {
-    if (!coverDataUrl) return;
-    if (extracted?.src === coverDataUrl) return;
-    let cancelled = false;
-    void extractPalette(coverDataUrl).then((palette) => {
-      if (!cancelled && palette) setExtracted({ src: coverDataUrl, palette });
+    if (!useCover || extracted?.src === identity) return;
+    let timer = 0;
+    const cancel = watchCover(coverDataUrl, coverKey, (img, inks) => {
+      // Leave the first frames for the cover and lyric sheet. Match the
+      // background change to the release of the first shards.
+      timer = window.setTimeout(() => {
+        setExtracted({ src: identity, palette: coverPalette(img, inks).lights });
+      }, extracted ? 180 : 0);
     });
     return () => {
-      cancelled = true;
+      cancel();
+      window.clearTimeout(timer);
     };
-  }, [coverDataUrl, extracted?.src]);
+  }, [useCover, coverDataUrl, coverKey, identity, extracted?.src]);
 
-  const palette = useMemo<readonly [Rgb, Rgb, Rgb]>(() => {
-    if (useCover && coverDataUrl && extracted && extracted.src === coverDataUrl) return extracted.palette;
-    return FALLBACK;
-  }, [useCover, coverDataUrl, extracted]);
+  // Keep the last palette until the next cover is ready, without flashing navy in between.
+  // The outgoing player is still visible during a view change.
+  const palette = (useCover || paused) && extracted ? extracted.palette : FALLBACK;
 
   const circadianClass = 'pointer-events-none fixed inset-0 transition-[filter,opacity] duration-[2000ms]';
   const filter = CIRCADIAN_FILTER[phase];
@@ -211,63 +127,22 @@ export default function FluidAmbient({ coverDataUrl, useCover, attention, ecoMod
     />
   );
 
-  if (ecoMode) {
-    return (
-      <div
-        aria-hidden
-        className={circadianClass}
-        style={{
-          filter,
-          background: `radial-gradient(ellipse at 18% 8%, ${rgba(palette[0], 0.46)}, transparent 62%),
-            radial-gradient(ellipse at 85% 28%, ${rgba(palette[1], 0.36)}, transparent 60%),
-            radial-gradient(ellipse at 50% 108%, ${rgba(palette[2], 0.32)}, transparent 55%), #07080b`,
-        }}
-      >
-        {duskGlaze}
-      </div>
-    );
-  }
-
   const tint = attention ? ATTENTION_TINT[attention] : undefined;
-  const colorTransition = 'background 2.4s cubic-bezier(0.22, 1, 0.36, 1)';
 
   return (
     <div aria-hidden className={circadianClass + " overflow-hidden bg-[#07080b]"} style={{ filter }}>
       {/* Ambient blobs */}
-      <div className="absolute inset-0" style={{ filter: 'blur(90px) saturate(115%)', transform: 'translateZ(0)' }}>
-        <div
-          className="ad-drift-a absolute rounded-full will-change-transform"
-          style={{
-            left: '-12%',
-            top: '-18%',
-            width: '68vmax',
-            height: '68vmax',
-            background: `radial-gradient(circle at 50% 50%, ${rgba(palette[0], 0.85)} 0%, ${rgba(palette[0], 0)} 66%)`,
-            transition: colorTransition,
-          }}
-        />
-        <div
-          className="ad-drift-b absolute rounded-full will-change-transform"
-          style={{
-            right: '-16%',
-            top: '6%',
-            width: '62vmax',
-            height: '62vmax',
-            background: `radial-gradient(circle at 50% 50%, ${rgba(palette[1], 0.75)} 0%, ${rgba(palette[1], 0)} 66%)`,
-            transition: colorTransition,
-          }}
-        />
-        <div
-          className="ad-drift-c absolute rounded-full will-change-transform"
-          style={{
-            left: '18%',
-            bottom: '-34%',
-            width: '70vmax',
-            height: '70vmax',
-            background: `radial-gradient(circle at 50% 50%, ${rgba(palette[2], 0.62)} 0%, ${rgba(palette[2], 0)} 66%)`,
-            transition: colorTransition,
-          }}
-        />
+      <div className="absolute inset-0" data-ambient-paused={paused} data-ambient-direct={useCover && extracted?.direct}
+        style={{ filter: 'saturate(115%)' }}>
+        <div className="ad-drift-a absolute -left-[17%] -top-[35%] size-[84vmax] will-change-transform">
+          <SoftLight colour={palette[0]} strength={1.23} />
+        </div>
+        <div className="ad-drift-b absolute -left-[21%] top-[10%] h-[82%] w-[105%] will-change-transform">
+          <SoftLight colour={palette[1]} strength={.93} />
+        </div>
+        <div className="ad-drift-c absolute left-[31%] -bottom-[31%] size-[83vmax] will-change-transform">
+          <SoftLight colour={palette[2]} strength={1.08} />
+        </div>
       </div>
 
       {/* Attention whisper tint */}
@@ -299,4 +174,4 @@ export default function FluidAmbient({ coverDataUrl, useCover, attention, ecoMod
       />
     </div>
   );
-}
+});

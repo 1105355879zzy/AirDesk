@@ -1,0 +1,253 @@
+.ad-space {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #04070e url('../assets/space/dust.webp') center / cover;
+  color: #e0edff;
+  isolation: isolate;
+}
+.ad-space svg { width: 100%; height: 100%; display: block; }
+.ad-trace { position: absolute; inset: 0; color: #dff3ff; }
+.ad-trace svg svg { width: 1px; height: 1px; }
+.ad-trace > svg { overflow: visible; pointer-events: none; }
+.ad-space.ad-galaxy {
+  background: radial-gradient(ellipse 54% 58% at 73% 43%, #0a162186, transparent 94%),
+    linear-gradient(176deg, #0917209c, #050e16b3 62%, #02070ce6), url('../assets/space/dust.webp') center / cover;
+}
+.ad-galaxy .ad-trace { touch-action: none; }
+.ad-disc {
+  /* The year ring reaches 46% of the dial width. Keep its lowest mark
+     above the bottom controls, even on a short landscape display. */
+  --dial-size: min(56vw, 94dvh, calc(107dvh - 80px));
+  position: absolute;
+  left: 72%;
+  top: min(49%, calc(100% - 64px - .46 * var(--dial-size)));
+  width: var(--dial-size);
+  aspect-ratio: 1; translate: -50% -50%;
+  mix-blend-mode: screen;
+}
+.ad-disc::before {
+  content: '';
+  position: absolute;
+  mix-blend-mode: screen;
+  inset: -25%;
+  background: url('../assets/space/meridian.webp') center / contain no-repeat;
+}
+.ad-disc:has(.ad-starlight[data-live])::before { display: none; }
+.ad-orbital-plane, .ad-orbit-hour, .ad-orbit-min, .ad-instrument > *, .ad-mark-year, .ad-starlight {
+  position: absolute; inset: 0;
+}
+.ad-orbital-plane { color: #e6d4b8; }
+.ad-starlight { mix-blend-mode: screen; inset: -25%; width: 150%; height: 150%; }
+.ad-disc i {
+  position: absolute; left: 50%; translate: -50% -50%; aspect-ratio: 1; border-radius: 50%;
+  background: #fff7e4; box-shadow: 0 0 3px #ffeac2, 0 0 11px 2px #efac648c;
+}
+.ad-orbit-hour, .ad-orbit-min { transform: rotate(var(--orbit-angle)); }
+.ad-orbit-min i { top: calc(50% - 227% / 6); width: 1.16%; }
+.ad-orbit-hour i { top: calc(50% - 114% / 6); width: 1.36%; }
+.ad-disc i::after {
+  content: '';
+  position: absolute;
+  inset: -65%;
+  border: 1px solid #ffe6bbcc;
+  border-radius: 50%;
+}
+.ad-orbit-min i::after {
+  border: none;
+  border-radius: 0;
+  inset: -182% -92%;
+  background: #ffe8c2;
+  clip-path: polygon(50% 0, 58% 44%, 100% 50%, 58% 56%, 50% 100%, 42% 56%, 0 50%, 42% 44%);
+}
+.ad-daymark::before { box-shadow: 0 0 9px #fce1ab5e; }
+.ad-axis {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: 1.2%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 7px 2px #fff, 0 0 15px 4px #92bfff, 0 0 30px 7px #5084fe94;
+}
+.ad-axis::before, .ad-axis::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: 1550%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #fff, transparent);
+}
+.ad-axis::after { rotate: 90deg; width: 590%; }
+.ad-galaxy::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #03061040 15%, #03061048 39%, transparent 61%);
+  pointer-events: none;
+  z-index: -1;
+}
+.ad-clock[data-orbital=true] {
+  --paper: #e7eff9;
+  justify-content: flex-start;
+  padding-left: 7.4vw;
+}
+.ad-clock[data-orbital=true] .ad-burn {
+  width: min-content;
+  pointer-events: none;
+  align-items: flex-start;
+}
+.ad-clock[data-orbital=true] :is(.ad-clock-daily, .ad-clock-playing:not([inert]) button) { pointer-events: auto; }
+.ad-clock[data-orbital=true] .ad-clock-digits {
+  width: min(37vw, 63dvh);
+  color: #edf4ff;
+}
+.ad-star-type { width: 100%; height: auto; display: block; }
+.ad-clock[data-orbital=true] .ad-clock-date {
+  margin-top: clamp(14px, 4dvh, 46px);
+  font-size: clamp(15px, 1.9vw, 28px);
+  letter-spacing: .085em;
+}
+.ad-clock[data-orbital=true] .ad-clock-daily {
+  margin-left: -12px;
+  margin-top: 0;
+  color: #bac7dd;
+  max-width: 42vw;
+}
+.ad-clock[data-orbital=true] .ad-clock-playing { max-width: 40vw; }
+.ad-clock[data-orbital=true] .ad-clock-playing button { max-width: inherit; }
+@media (orientation: portrait) {
+  .ad-disc { left: 50%; top: 65%; width: min(97vw, 59dvh); }
+  .ad-clock:has(.ad-daymark) .ad-disc { width: min(96vw, 52dvh); }
+  .ad-clock:has(.ad-clock-playing:not([inert])) .ad-disc {
+    width: min(91vw, 46dvh); top: 69%;
+  }
+  .ad-space.ad-galaxy { background: radial-gradient(ellipse 82% 49% at 60% 60%, #0e1b2877, transparent 94%),
+    linear-gradient(#060f16d9,#060f16a8), url('../assets/space/dust.webp') center / cover; }
+  .ad-clock[data-orbital=true] {
+    align-items: flex-start;
+    justify-content: center;
+    padding: max(13dvh, 83px) 0 0;
+  }
+  .ad-clock[data-orbital=true] .ad-burn { align-items: center; }
+  .ad-clock[data-orbital=true] .ad-clock-digits { width: min(70vw, 48dvh); }
+  .ad-clock[data-orbital=true] .ad-clock-date { font-size: clamp(14px, 3.25vw, 24px); margin-top: 2.8dvh; }
+  .ad-clock[data-orbital=true] .ad-clock-daily { margin-left: 0; max-width: 92vw; }
+  .ad-clock[data-orbital=true] .ad-clock-playing { max-width: 84vw; margin-top: 4px; }
+  .ad-clock[data-scene=galaxy]:has(.ad-clock-playing:not([inert]), .ad-daymark) {
+    padding-top: max(8dvh, 70px);
+  }
+  .ad-galaxy::after { background: linear-gradient(#03061080 25%, transparent 56%); }
+}
+@media (orientation: portrait) and (max-width: 539px) and (max-height: 670px) {
+  .ad-clock:has(.ad-clock-playing:not([inert])) .ad-disc {
+    width: min(91vw, 39dvh); top: 70.5%;
+  }
+  .ad-clock[data-scene=galaxy]:has(.ad-clock-playing:not([inert])) .ad-clock-date {
+    margin-top: 1dvh;
+  }
+}
+
+:is(.ad-focus, .ad-focus-art)[data-scene="orbit"] {
+  --face-y: 40%;
+  --orbit-size: min(73dvh, 86vw);
+  --rail: calc(.555 * var(--orbit-size));
+  --accent: #d1e5ff;
+  --ink: #f2f6ff;
+  --available: calc(.49 * var(--orbit-size));
+}
+.ad-orbit {
+  background-image: radial-gradient(ellipse 56% 60% at 50% 52%, #02051399, transparent),
+    url('../assets/space/dust.webp');
+}
+.ad-ridge {
+  position: absolute;
+  inset: auto 0 0;
+  height: 53%;
+  background: url('../assets/space/rift.webp') center bottom / 100% 100% no-repeat;
+  mix-blend-mode: screen;
+}
+.ad-ridge canvas { width: 100%; height: 100%; display: block; opacity: 0; }
+.ad-ridge canvas[data-live] { opacity: 1; }
+.ad-focus[data-state="paused"] .ad-ridge canvas[data-live] { opacity: .38; }
+.ad-focus[data-state="paused"] .ad-orbit .ad-dial { opacity: .4; }
+.ad-focus[data-state="finished"] .ad-orbit { --dawn: #ffdfb1; }
+.ad-focus[data-state="finished"] .ad-orbit .ad-axis {
+  box-shadow: 0 0 6px 2px #fff3c2, 0 0 18px 4px #ffc677, 0 0 34px 7px #ff93584a;
+}
+.ad-instrument {
+  position: absolute;
+  top: var(--face-y);
+  left: 50%;
+  translate: -50% -50%;
+  width: var(--orbit-size);
+  aspect-ratio: 1;
+  color: var(--dawn, #b6d8ff);
+  background: radial-gradient(circle, #050915c7 8%, #060f20b0 46%, #3564ae15 51%, transparent 67%);
+}
+.ad-dial { opacity: .84; }
+.ad-orbit-filigree { opacity: .52; }
+.ad-orbit-fill { color: var(--dawn, #e0f1ff); }
+.ad-orbit-pivot .ad-axis { top: 13.8%; }
+.ad-orbit-grip {
+  position: absolute;
+  left: 50%;
+  top: 13.8%;
+  translate: -50% -50%;
+  rotate: 45deg;
+  width: 3.6%;
+  aspect-ratio: 1;
+  border: 1px solid #d7f2ffb8;
+}
+.ad-space .ad-orbit-touch {
+  position: absolute;
+  left: 50%;
+  top: var(--face-y);
+  width: var(--orbit-size);
+  height: var(--orbit-size);
+  translate: -50% -50%;
+  pointer-events: none;
+  touch-action: none;
+}
+.ad-orbit-touch circle { pointer-events: stroke; cursor: grab; }
+.ad-orbit[data-dialing="true"] .ad-orbit-touch circle { cursor: grabbing; }
+.ad-orbit[data-dialing="true"] .ad-orbit-pivot { visibility: hidden; }
+.ad-orbit[data-dialing="true"] .ad-orbit-filigree { opacity: .12; }
+.ad-orbit[data-dialing="true"] .ad-orbit-fill { color: #ffdcaa; }
+.ad-orbit[data-dialing="true"] .ad-dial { color: #eff7ff; opacity: 1; }
+.ad-orbit[data-dialing="true"] .ad-dial text { font-variant-numeric: tabular-nums; }
+.ad-focus[data-scene="orbit"] > .ad-focus-actions { bottom: max(62px, 10dvh); }
+@media (orientation: portrait) {
+  :is(.ad-focus, .ad-focus-art)[data-scene="orbit"] { --face-y: 44%; --orbit-size: min(104vw, 66dvh); }
+  .ad-ridge { background-size: auto 100%; }
+}
+@media (max-width: 539px) and (orientation: portrait) {
+  :is(.ad-focus, .ad-focus-art)[data-scene="orbit"] { --orbit-size: min(110vw, 68dvh); }
+}
+@media (max-height: 430px) and (orientation: landscape) {
+  :is(.ad-focus, .ad-focus-art)[data-scene="orbit"] { --face-y: 35%; --orbit-size: 74dvh; --rail: min(42vw, 270px); }
+  .ad-ridge { height: 75%; }
+  .ad-focus[data-scene="orbit"] > .ad-focus-actions { bottom: 55px; }
+  .ad-focus-art:has(.ad-orbit[data-dialing=true]) ~ .ad-focus-face .ad-focus-actions { visibility: hidden; }
+}
+
+@keyframes ad-orbit-precession { to { transform: rotate(90deg); } }
+@keyframes ad-year-path { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .ad-year-arc { stroke-dashoffset: 0; } }
+@keyframes ad-constellation { 0% { opacity: .5; } 5%, 64% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes ad-contact { from { transform: scale(.3); } to { transform: scale(2.6); opacity: 0; } }
+@keyframes ad-gleam { 50% { scale: .72; opacity: .68; } }
+@media (prefers-reduced-motion: no-preference) {
+  .ad-ridge canvas, .ad-orbit .ad-dial, .ad-orbit-fill, .ad-instrument { transition: opacity 1.4s, color 1.4s; }
+  .ad-year-arc { animation: ad-year-path 2.4s cubic-bezier(.26,.6,.22,1) both; }
+  .ad-orbit-filigree { animation: ad-orbit-precession 110s linear infinite; transition: opacity .18s; }
+  .ad-orbit[data-dialing="true"] :is(.ad-dial,.ad-orbit-fill) { transition: none; }
+  .ad-axis { animation: ad-gleam 6s ease-in-out infinite; }
+  .ad-trace > svg { animation: ad-constellation 4.6s both; }
+  .ad-trace circle { animation: ad-contact 1.25s ease-out both; }
+  .ad-focus[data-state="paused"] .ad-instrument * { animation-play-state: paused; }
+}

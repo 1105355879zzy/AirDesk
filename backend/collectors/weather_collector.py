@@ -91,7 +91,10 @@ class WeatherCollector:
     async def _json(client: httpx.AsyncClient, url: str, **params: str | float) -> dict:
         # A total deadline also bounds slow responses that never hit httpx's per-read timeout.
         async with asyncio.timeout(REQUEST_TIMEOUT):
-            response = await client.get(url, params=params, timeout=REQUEST_TIMEOUT)
+            # Each provider is idle for half an hour. Release its HTTP/1.1 socket
+            # now without changing the shared client's music connection pool.
+            response = await client.get(url, params=params, timeout=REQUEST_TIMEOUT,
+                                        headers={'Connection': 'close'})
             response.raise_for_status()
             data = response.json()
         if not isinstance(data, dict):

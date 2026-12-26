@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AirDeskCommand, AirDeskSnapshot, ViewMode } from '../types/airdesk';
-import { StaticDemoEngine } from '../demo/staticDemoEngine';
+import type { AirDeskCommand, AirDeskSnapshot, LyricLine, ViewMode } from '../types/airdesk';
+import { demoPreset, demoSystemAt, StaticDemoEngine } from '../demo/staticDemoEngine';
+import { clockPreview, musicPreview, previewOnly } from './useAppearance';
+import { localDateKey, type FocusSessionRecord } from './focusJournal';
+import { SystemHistory } from './systemHistory';
 
 const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === '1';
 
@@ -49,8 +52,8 @@ function loadStored<T>(key: string, fallback: T): T {
   }
 }
 
-function useStoredBoolean(key: string) {
-  const [value, setValue] = useState(() => loadStored(key, false));
+export function useStoredBoolean(key: string, fallback = false) {
+  const [value, setValue] = useState(() => loadStored(key, fallback));
   const set = useCallback((enabled: boolean) => {
     setValue(enabled);
     try {
@@ -62,8 +65,28 @@ function useStoredBoolean(key: string) {
   return [value, set] as const;
 }
 
-function inNightWindow() {
-  const now = new Date();
+function useLocalMinute() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    let timeout = 0;
+    const sync = () => {
+      window.clearTimeout(timeout);
+      if (document.hidden) return;
+      const time = Date.now();
+      setNow(previous => Math.floor(+previous / 60_000) === Math.floor(time / 60_000) ? previous : new Date(time));
+      timeout = window.setTimeout(sync, 60_000 - time % 60_000 + 8);
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      window.clearTimeout(timeout);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, []);
+  return now;
+}
+
+function inNightWindow(now: Date) {
   const hour = now.getHours();
   return hour > 22 || (hour === 22 && now.getMinutes() >= 30) || hour < 7;
 }
@@ -93,10 +116,11 @@ function withPin(url: string, pin: string) {
 }
 
 export interface UseAirDeskResult {
+  minute: Date;
   snapshot: AirDeskSnapshot;
+  systemHistory: SystemHistory;
   hydrated: boolean;
   connected: boolean;
-  livePositionMs: number;
   viewMode: ViewMode;
   setViewMode: (mode: ViewMode) => void;
   dimLevel: number;
@@ -119,49 +143,113 @@ export interface UseAirDeskResult {
   lyricRhythm: boolean;
   setLyricRhythm: (enabled: boolean) => void;
   isFullscreen: boolean;
-  toggleFullscreen: () => void;
+  toggleFullscreen: () => Promise<boolean>;
   wakeLockActive: boolean;
   sendCommand: (cmd: AirDeskCommand) => void;
 }
 
 export const DEFAULT_LYRIC_OFFSET_MS = 350;
 
+type SnapshotDelta = Partial<Omit<AirDeskSnapshot, 'media' | 'meta'>> & {
+  media: Partial<AirDeskSnapshot['media']>;
+  meta: Partial<AirDeskSnapshot['meta']>;
+};
+
+// Older servers send full snapshots. Preserve measured lines on that path too.
+function sameLyrics(prev: LyricLine[], next: LyricLine[]) {
+  return prev === next || prev.length === next.length && prev.every((line, i) =>
+    line.timeMs === next[i].timeMs && line.text === next[i].text && line.translation === next[i].translation);
+}
+
+// Only durable, idempotent focus records are replayable. Media controls stay live-only.
+export function useFocusSync(record: FocusSessionRecord | undefined, acknowledge: (id: string) => void,
+                             { postControl, connected, lanAuthRequired, snapshot }: UseAirDeskResult) {
+  const blocked = IS_STATIC_DEMO || lanAuthRequired || snapshot === DEFAULT_SNAPSHOT || snapshot.meta.demoMode;
+  const retryOnConnect = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!record || blocked) return;
+    let disposed = false;
+    let delay = 1500;
+    let retry: number | undefined;
+    let request: AbortController | undefined;
+    const send = async () => {
+      retryOnConnect.current = null;
+      const controller = new AbortController();
+      request = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await postControl({
+          type: 'pomodoro_completed', sessionId: record.id, durationMs: record.durationMs,
+          label: record.label, endedAt: record.endedAt,
+        }, controller.signal);
+        const receipt = response.ok ? await response.json() : null;
+        if (disposed) return;
+        if (receipt?.ok && receipt.status === 'recorded' && receipt.sessionId === record.id) {
+          acknowledge(record.id);
+          return;
+        }
+      } catch { /* Keep the record for retry on timeout or disconnect. */ }
+      finally { window.clearTimeout(timeout); }
+      if (disposed) return;
+      retry = window.setTimeout(send, delay);
+      retryOnConnect.current = () => {
+        window.clearTimeout(retry);
+        delay = 1500;
+        void send();
+      };
+      delay = Math.min(30_000, delay * 2);
+    };
+    void send();
+    return () => {
+      disposed = true;
+      retryOnConnect.current = null;
+      window.clearTimeout(retry);
+      request?.abort();
+    };
+  }, [record, acknowledge, postControl, blocked]);
+
+  // The HTTP snapshot can arrive before the first WebSocket frame. Wake a
+  // sleeping retry, but let an in-flight submission keep its own receipt.
+  useEffect(() => {
+    if (connected) retryOnConnect.current?.();
+  }, [connected]);
+}
+
 export function useAirDesk(): UseAirDeskResult {
-  const staticEngineRef = useRef<StaticDemoEngine | null>(IS_STATIC_DEMO ? new StaticDemoEngine() : null);
+  const staticEngineRef = useRef<StaticDemoEngine | null>(null);
+  if (IS_STATIC_DEMO && !staticEngineRef.current) staticEngineRef.current = new StaticDemoEngine();
   const [snapshot, setSnapshot] = useState<AirDeskSnapshot>(() =>
     staticEngineRef.current ? staticEngineRef.current.snapshot() : DEFAULT_SNAPSHOT,
   );
   const [hydrated, setHydrated] = useState(IS_STATIC_DEMO);
   const [connected, setConnected] = useState(IS_STATIC_DEMO);
+  const [systemHistory] = useState(() => new SystemHistory());
 
   useEffect(() => {
     if (IS_STATIC_DEMO) return;
     const id = window.setTimeout(() => setHydrated(true), 800);
     return () => window.clearTimeout(id);
   }, []);
-  const [livePositionMs, setLivePositionMs] = useState(() =>
-    staticEngineRef.current ? snapshot.media.positionMs : 0,
-  );
   const [lanPin, setLanPin] = useState(() => {
     try { return localStorage.getItem(LAN_PIN_KEY) ?? ''; } catch { return ''; }
   });
   const [lanAuthRequired, setLanAuthRequired] = useState(false);
   const [lanAuthError, setLanAuthError] = useState<string | null>(null);
 
-  const [viewMode, setViewModeState] = useState<ViewMode>(() =>
-    loadStored<ViewMode>('airdesk:viewMode', 'auto')
-  );
+  const [viewMode, setViewModeState] = useState<ViewMode>(() => {
+    if (new URLSearchParams(location.search).has('focusPreview')) return 'focus';
+    if (clockPreview) return 'clock';
+    if (musicPreview) return 'music';
+    if (IS_STATIC_DEMO && demoPreset()) return 'auto';
+    return loadStored<ViewMode>('airdesk:viewMode', 'auto');
+  });
   const [dimLevel, setDimLevelState] = useState<number>(() =>
     loadStored<number>('airdesk:dimLevel', 0)
   );
   const [pureFocus, setPureFocus] = useStoredBoolean('airdesk:pureFocus');
   const [autoNightDim, setAutoNightDim] = useStoredBoolean('airdesk:autoNightDim');
-  const [isNightWindow, setIsNightWindow] = useState(inNightWindow);
-  const effectiveDimLevel = Math.max(dimLevel, autoNightDim && isNightWindow ? 0.32 : 0);
-  useEffect(() => {
-    const id = window.setInterval(() => setIsNightWindow(inNightWindow()), 60_000);
-    return () => window.clearInterval(id);
-  }, []);
+  const minute = useLocalMinute();
+  const effectiveDimLevel = Math.max(dimLevel, autoNightDim && inNightWindow(minute) ? 0.32 : 0);
 
   const [systemBadgeMode, setSystemBadgeMode] = useState(readSystemBadgeMode);
   useEffect(() => {
@@ -190,11 +278,12 @@ export function useAirDesk(): UseAirDeskResult {
   const reloadingRef = useRef(false);
   const mediaRef = useRef(snapshot.media);
   const serverPositionRef = useRef(0);
-  const livePosRef = useRef(0);
   const trackKeyRef = useRef('');
+  const seekSync = useRef<{ key: string; until: number } | null>(null);
 
   const setViewMode = useCallback((mode: ViewMode) => {
     setViewModeState(mode);
+    if (previewOnly) return;
     try {
       localStorage.setItem('airdesk:viewMode', JSON.stringify(mode));
     } catch {
@@ -267,6 +356,7 @@ export function useAirDesk(): UseAirDeskResult {
     let snapshotRequest: AbortController | undefined;
     let lastMessageAt = 0;
     let watchdog: number | undefined;
+    let deferred: AirDeskSnapshot | undefined;
 
     const stop = () => {
       stopped = true;
@@ -278,13 +368,22 @@ export function useAirDesk(): UseAirDeskResult {
       ws?.close();
     };
 
+    const disconnect = () => {
+      deferred = undefined;
+      systemHistory.disconnect();
+      setConnected(false);
+      const positionMs = serverPositionRef.current;
+      setSnapshot(prev => prev.media.positionMs === positionMs ? prev
+        : { ...prev, media: { ...prev.media, positionMs } });
+    };
+
     const requirePin = () => {
       stop();
-      setConnected(false);
+      disconnect();
       setLanAuthRequired(true);
     };
 
-    const applySnapshot = (data: AirDeskSnapshot, interpolate = true) => {
+    const applySnapshot = (data: AirDeskSnapshot, interpolate = true, delta?: SnapshotDelta) => {
       if (!data?.media || !data.ai || !data.system || !data.meta) return false;
       const buildId = data.meta.buildId;
       if (typeof buildId === 'string' && buildId) {
@@ -298,22 +397,36 @@ export function useAirDesk(): UseAirDeskResult {
       }
 
       const receivedAt = Date.now();
+      systemHistory.record(data.system, data.meta.serverTimeMs, Boolean(data.meta.demoMode));
       const prevMedia = mediaRef.current;
       const nextKey = `${data.media.title}|${data.media.artist}|${data.media.durationMs}`;
-      const samePlayingTrack = nextKey === trackKeyRef.current && prevMedia.isPlaying && data.media.isPlaying;
+      const samePlayingTrack = nextKey === trackKeyRef.current && prevMedia.sourceApp === data.media.sourceApp &&
+        prevMedia.isPlaying && data.media.isPlaying;
       const estimatedPos = Math.min(
         prevMedia.durationMs > 0 ? prevMedia.durationMs : Number.MAX_SAFE_INTEGER,
         prevMedia.positionMs + Math.max(0, receivedAt - prevMedia.positionUpdatedAt),
       );
-      // Preserve interpolation on minor poll jitter; render real seeks and track changes immediately.
-      const keepAnchor = interpolate && samePlayingTrack && Math.abs(data.media.positionMs - estimatedPos) < 450;
+      // SMTC may acknowledge before its timeline updates. Trust incoming anchors
+      // briefly after a scrub, even when the jump is smaller than the jitter filter.
+      const scrub = seekSync.current;
+      if (scrub && (scrub.key !== data.media.seekKey || receivedAt > scrub.until)) seekSync.current = null;
+      const keepAnchor = interpolate && !seekSync.current && samePlayingTrack &&
+        Math.abs(data.media.positionMs - estimatedPos) < 450;
       const anchorPos = keepAnchor ? estimatedPos : data.media.positionMs;
       trackKeyRef.current = nextKey;
       serverPositionRef.current = data.media.positionMs;
 
+      // The playing view already advances from its local anchor. Keep that
+      // reference across normal heartbeats; seeks and pauses still replace it.
+      const reuseMedia = delta && Object.keys(delta.media).every(k => k === 'positionMs' || k === 'positionUpdatedAt') &&
+        ((keepAnchor && data.media.durationMs > 0) || (!data.media.isPlaying && prevMedia.positionMs === anchorPos));
+      if (reuseMedia && Object.keys(delta).every(k => k === 'meta' || k === 'media') &&
+          Object.keys(delta.meta).every(k => k === 'serverTimeMs')) return true;
+
       const { coverDataUrl } = data.media;
-      const media = {
+      const media = reuseMedia ? prevMedia : {
         ...data.media,
+        lyrics: sameLyrics(prevMedia.lyrics, data.media.lyrics) ? prevMedia.lyrics : data.media.lyrics,
         coverDataUrl: coverDataUrl?.startsWith('/api/cover/') ? withPin(coverDataUrl, lanPin) : coverDataUrl,
         positionMs: anchorPos,
         positionUpdatedAt: receivedAt,
@@ -321,10 +434,6 @@ export function useAirDesk(): UseAirDeskResult {
       mediaRef.current = media;
       setSnapshot({ ...data, media });
       setHydrated(true);
-      if (!keepAnchor && anchorPos !== livePosRef.current) {
-        livePosRef.current = anchorPos;
-        setLivePositionMs(anchorPos);
-      }
       return true;
     };
 
@@ -349,31 +458,47 @@ export function useAirDesk(): UseAirDeskResult {
       }).catch(() => { /* The WebSocket retry also retries the snapshot. */ });
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(withPin(`${protocol}//${window.location.host}/ws`, lanPin));
+      // The first frame on each connection is complete. Keep its wire values
+      // separate from local timestamps and PIN-decorated cover URLs.
+      let base: AirDeskSnapshot | undefined;
+      const ws = new WebSocket(withPin(`${protocol}//${window.location.host}/ws?compact=1`, lanPin));
       wsRef.current = ws;
       lastMessageAt = Date.now();
+      // A broken USB tunnel can accept TCP without completing the handshake.
+      // Watch both that first frame and subsequent heartbeats.
+      watchdog = window.setInterval(() => {
+        if (wsRef.current === ws && Date.now() - lastMessageAt > 8000) reconnectNow();
+      }, 3000);
 
       ws.onopen = () => {
         if (stopped || wsRef.current !== ws) return;
         lastMessageAt = Date.now();
-        watchdog = window.setInterval(() => {
-          if (wsRef.current === ws && ws.readyState === WebSocket.OPEN && Date.now() - lastMessageAt > 8000) {
-            reconnectNow();
-          }
-        }, 3000);
       };
 
       ws.onmessage = (event) => {
         if (stopped || wsRef.current !== ws) return;
         lastMessageAt = Date.now();
         try {
-          if (applySnapshot(JSON.parse(event.data) as AirDeskSnapshot)) {
-            receivedFrame = true;
-            attempt = 0;
-            setConnected(true);
+          const frame: AirDeskSnapshot | { delta: SnapshotDelta } = JSON.parse(event.data);
+          const delta = 'delta' in frame ? frame.delta : undefined;
+          if ('delta' in frame) {
+            if (!base || !frame.delta?.media || !frame.delta.meta) return ws.close();
+            base = { ...base, ...frame.delta, media: { ...base.media, ...frame.delta.media },
+              meta: { ...base.meta, ...frame.delta.meta } };
+          } else {
+            base = frame;
           }
+          if (document.hidden && receivedFrame) {
+            deferred = base;
+            return;
+          }
+          if (!applySnapshot(base, receivedFrame, delta)) return;
+          receivedFrame = true;
+          attempt = 0;
+          setConnected(true);
         } catch {
-          // Ignore malformed frames.
+          // A missed delta would leave the connection out of sync.
+          ws.close();
         }
       };
 
@@ -381,11 +506,11 @@ export function useAirDesk(): UseAirDeskResult {
         if (stopped || wsRef.current !== ws) return;
         window.clearInterval(watchdog);
         wsRef.current = null;
-        setConnected(false);
         if (event.code === 4401) {
           requirePin();
           return;
         }
+        disconnect();
         const delay = Math.min(4000, 600 + attempt * 500);
         attempt += 1;
         reconnectTimer = window.setTimeout(connect, delay);
@@ -398,7 +523,7 @@ export function useAirDesk(): UseAirDeskResult {
       window.clearInterval(watchdog);
       const ws = wsRef.current;
       wsRef.current = null;
-      setConnected(false);
+      disconnect();
       // Don't wait for a close handshake on a half-open socket.
       ws?.close();
       connect();
@@ -411,102 +536,139 @@ export function useAirDesk(): UseAirDeskResult {
       }
     };
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') recoverConnection();
+      if (document.hidden) return;
+      if (deferred) {
+        applySnapshot(deferred);
+        deferred = undefined;
+      }
+      recoverConnection();
     };
 
     if (IS_STATIC_DEMO) {
       const engine = staticEngineRef.current;
       if (engine) {
         const snap = engine.snapshot();
+        for (let ago = 60_000; ago >= 0; ago -= 1500) {
+          const at = snap.meta.serverTimeMs - ago;
+          systemHistory.record(demoSystemAt(at), at, true);
+        }
         mediaRef.current = snap.media;
         serverPositionRef.current = snap.media.positionMs;
-        livePosRef.current = snap.media.positionMs;
         setSnapshot(snap);
-        setLivePositionMs(snap.media.positionMs);
         setHydrated(true);
         setConnected(true);
+        let day = snap.daily?.date;
+        const tick = () => {
+          if (document.hidden) return;
+          const at = Date.now();
+          const system = demoSystemAt(at);
+          systemHistory.record(system, at, true);
+          if (day !== localDateKey(at)) {
+            const next = engine.snapshot(at);
+            day = next.daily?.date;
+            setSnapshot(next);
+            return;
+          }
+          setSnapshot(prev => ({ ...prev, system }));
+        };
+        const timer = window.setInterval(tick, 1500);
+        document.addEventListener('visibilitychange', tick);
+        const changeCover = (event: Event) => {
+          const cover: unknown = (event as CustomEvent).detail;
+          if (cover !== null && (typeof cover !== 'string' || !/^data:image\/(jpeg|png|webp);base64,/.test(cover))) return;
+          engine.studioCover = cover ?? undefined;
+          setSnapshot(engine.snapshot());
+        };
+        if (import.meta.env.VITE_COVER_STUDIO === '1') {
+          window.addEventListener('studio-cover', changeCover);
+          window.dispatchEvent(new Event('studio-ready'));
+        }
+        return () => {
+          window.clearInterval(timer);
+          document.removeEventListener('visibilitychange', tick);
+          if (import.meta.env.VITE_COVER_STUDIO === '1') window.removeEventListener('studio-cover', changeCover);
+        };
       }
       return;
     }
 
+    // Navigation can freeze a page with a live socket in the back/forward
+    // cache. Leave ordinary background tabs alone; a restored page needs a
+    // fresh full frame before it can accept deltas again.
+    let away = false;
+    const leavePage = () => {
+      if (stopped) return;
+      away = true;
+      stop();
+      disconnect();
+    };
+    const resumePage = () => {
+      if (!away) return;
+      away = false;
+      stopped = false;
+      attempt = 0;
+      connect();
+    };
+    window.addEventListener('pagehide', leavePage);
+    window.addEventListener('pageshow', resumePage);
     window.addEventListener('online', recoverConnection);
     document.addEventListener('visibilitychange', onVisibilityChange);
     connect();
     return () => {
+      window.removeEventListener('pagehide', leavePage);
+      window.removeEventListener('pageshow', resumePage);
       window.removeEventListener('online', recoverConnection);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       stop();
     };
-  }, [lanPin, lanAuthRequired]);
+  }, [lanPin, lanAuthRequired, systemHistory]);
 
-  const ecoMode = Boolean(snapshot.meta.tabletEcoMode);
+  // A request can resolve after the page went into the background. A late
+  // release from that visit must not clear the current visit's lock.
   useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('ad-eco', ecoMode);
-    return () => root.classList.remove('ad-eco');
-  }, [ecoMode]);
-
-  // Paused positions arrive via snapshots; no animation loop is needed.
-  useEffect(() => {
-    if (!connected) {
-      livePosRef.current = serverPositionRef.current;
-      setLivePositionMs(serverPositionRef.current);
-      return;
-    }
-    if (!snapshot.media.isPlaying) return;
-    let rafId = 0;
-    let lastUpdate = performance.now();
-    const interval = ecoMode ? 120 : 50;
-    const tick = (now: number) => {
-      if (now - lastUpdate >= interval) {
-        const m = mediaRef.current;
-        const elapsed = Math.max(0, Date.now() - m.positionUpdatedAt);
-        const maxMs = m.durationMs > 0 ? m.durationMs : Number.MAX_SAFE_INTEGER;
-        const next = m.durationMs > 0 || m.positionMs > 0
-          ? Math.max(0, Math.min(maxMs, m.positionMs + elapsed))
-          : m.positionMs;
-        lastUpdate = now;
-        if (next !== livePosRef.current) {
-          livePosRef.current = next;
-          setLivePositionMs(next);
-        }
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [connected, ecoMode, snapshot.media.isPlaying]);
-
-  // Screen Wake Lock to prevent Huawei tablet from sleeping while docked
-  useEffect(() => {
+    if (!navigator.wakeLock) return;
     let sentinel: WakeLockSentinel | null = null;
-    let disposed = false;
-
-    const acquire = async () => {
-      if (disposed || !('wakeLock' in navigator)) return;
-      try {
-        sentinel = await navigator.wakeLock.request('screen');
-        setWakeLockActive(true);
-        sentinel.addEventListener('release', () => {
-          setWakeLockActive(false);
-        });
-      } catch {
+    let pending: symbol | null = null;
+    const release = () => {
+      pending = null;
+      const old = sentinel;
+      sentinel = null;
+      if (old && !old.released) void old.release();
+    };
+    const sync = async () => {
+      if (document.hidden) {
+        release();
         setWakeLockActive(false);
+        return;
+      }
+      if (pending || (sentinel && !sentinel.released)) return;
+      const request = Symbol();
+      pending = request;
+      try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (pending !== request || document.hidden || lock.released) {
+          if (!lock.released) void lock.release();
+          return;
+        }
+        sentinel = lock;
+        setWakeLockActive(true);
+        lock.addEventListener('release', () => {
+          if (sentinel !== lock) return;
+          sentinel = null;
+          setWakeLockActive(false);
+        }, { once: true });
+      } catch {
+        if (pending === request) setWakeLockActive(false);
+      } finally {
+        if (pending === request) pending = null;
       }
     };
 
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void acquire();
-      }
-    };
-
-    void acquire();
-    document.addEventListener('visibilitychange', onVisibility);
+    void sync();
+    document.addEventListener('visibilitychange', sync);
     return () => {
-      disposed = true;
-      document.removeEventListener('visibilitychange', onVisibility);
-      void sentinel?.release();
+      document.removeEventListener('visibilitychange', sync);
+      release();
     };
   }, []);
 
@@ -517,11 +679,13 @@ export function useAirDesk(): UseAirDeskResult {
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
-  const toggleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      void document.exitFullscreen?.().catch(() => {});
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+      return true;
+    } catch {
+      return false;
     }
   }, []);
 
@@ -532,20 +696,20 @@ export function useAirDesk(): UseAirDeskResult {
     const next = engine.snapshot();
     mediaRef.current = next.media;
     serverPositionRef.current = next.media.positionMs;
-    livePosRef.current = next.media.positionMs;
     setSnapshot(next);
-    setLivePositionMs(next.media.positionMs);
     return ok;
   }, []);
 
   const postControl = useCallback((cmd: AirDeskCommand, signal?: AbortSignal) => {
     if (IS_STATIC_DEMO) {
       const ok = applyStaticCommand(cmd);
-      return Promise.resolve(new Response(JSON.stringify({ ok, status: ok ? 'applied' : 'failed' }), {
+      const receipt = { ok, status: ok ? 'applied' : 'failed' };
+      return Promise.resolve(new Response(JSON.stringify(receipt), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       }));
     }
+    if (cmd.type === 'media_seek') seekSync.current = { key: cmd.seekKey, until: Date.now() + 3000 };
     return fetch('/api/control', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(lanPin ? { 'X-AirDesk-Pin': lanPin } : {}) },
@@ -569,10 +733,11 @@ export function useAirDesk(): UseAirDeskResult {
   }, [applyStaticCommand, lanAuthRequired, postControl]);
 
   return {
+    minute,
     snapshot,
+    systemHistory,
     hydrated,
     connected,
-    livePositionMs,
     viewMode,
     setViewMode,
     dimLevel,

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import base64
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from backend.collectors.lyrics_provider import parse_lrc
 from backend.schemas import (
-    AiActivityItem, AiStateEnvelope, AiTaskState, AudioOutputDevice, DailySummary, DailyTopTrack,
-    MediaState, SystemMetrics, WeatherState,
+    ActivityDay, AiActivityItem, AiStateEnvelope, AiTaskState, AudioOutputDevice, DailySummary, DailyTopTrack,
+    FocusDay, MediaState, SystemMetrics, WeatherState,
 )
 
 # Original demo lyrics, timed to a simulated 36-second track.
@@ -77,12 +77,17 @@ class DemoPresets:
     def _position_ms(self) -> int:
         return (self._position + (int((time.monotonic() - self._anchor) * 1000) if self._playing else 0)) % DURATION
 
+    def seek(self, position_ms: int) -> None:
+        self._position = position_ms
+        self._anchor = time.monotonic()
+
     def control(self, operation: str, volume: int | None = None, task_id: str | None = None,
-                *, source: str | None = None, device_id: str | None = None) -> bool:
+                *, source: str | None = None, device_id: str | None = None, alert_seq: int | None = None) -> bool:
         if operation == 'ai_acknowledge':
-            if task_id not in {task.id for task in self.ai().tasks}:
+            task = next((t for t in self.ai().tasks if t.id == task_id), None)
+            if task is None or (alert_seq is not None and task.alert_seq != alert_seq):
                 return False
-            self._ack.add(task_id)
+            self._ack.add(task.id)
         elif operation == 'media_volume' and volume is not None:
             self._volume = max(0, min(100, volume))
         elif operation == 'media_mute_toggle':
@@ -127,18 +132,30 @@ class DemoPresets:
         can_like = source == SOURCES[0]
         return MediaState(is_available=True, is_playing=self._playing, title=TRACKS[self._track],
                           artist='Northbound Signals', album='Night Windows', source_app=source,
-                          cover_data_url=COVER, position_ms=self._position_ms(), duration_ms=DURATION,
+                          cover_data_url=COVER if not self._track else None,
+                          position_ms=self._position_ms(), duration_ms=DURATION,
+                          seek_key=f'demo:{source}:{self._track}',
                           position_updated_at=now, lyrics=LYRICS if not self._track else [],
                           lyrics_status='synced' if not self._track else 'none', can_like=can_like,
                           is_liked=can_like and self._track in self._liked, **fields)
 
     @staticmethod
     def daily_summary() -> DailySummary:
+        today = date.today()
         return DailySummary(
-            date=date.today().isoformat(), songs_played=14, listening_minutes=52,
+            date=today.isoformat(), songs_played=14, listening_minutes=52,
             top_track=DailyTopTrack(title='Paper Satellites', artist='Northbound Signals', count=4),
             ai_completed=6, ai_by_provider={'antigravity': 3, 'codex': 2, 'claude': 1}, focus_minutes=50,
             focus_sessions=2, focus_by_label={'编码': 35, '专注': 15},
+            focus_history={(today - timedelta(days=offset)).isoformat(): FocusDay(minutes=minutes, sessions=count)
+                           for offset, minutes, count in [(6, 30, 1), (5, 75, 3), (3, 45, 2), (2, 110, 4), (1, 65, 3)]},
+            activity_history={
+                (today - timedelta(days=offset)).isoformat():
+                    ActivityDay(songs_played=songs, listening_minutes=minutes, ai_completed=done)
+                for offset, songs, minutes, done in [
+                    (6, 8, 32, 3), (5, 22, 86, 1), (4, 18, 65, 0), (3, 6, 23, 5), (2, 12, 47, 9), (1, 25, 104, 4),
+                ]
+            },
         )
 
     def weather(self) -> WeatherState:

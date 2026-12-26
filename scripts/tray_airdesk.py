@@ -39,6 +39,7 @@ def backend_source_snapshot(root: Path = ROOT) -> dict[str, int]:
                 if name.endswith('.py'):
                     yield Path(directory) / name
         yield root / 'scripts' / 'tray_airdesk.py'
+        yield root / 'scripts' / 'launch_airdesk.py'
 
     for path in source_paths():
         try:
@@ -181,7 +182,8 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool,
     import pystray
     import uvicorn
 
-    from backend.main import create_app, get_or_create_lan_pin, is_loopback_host
+    from backend.main import VERSION, create_app, get_or_create_lan_pin, is_loopback_host
+    from backend.usb_manager import USB_HELP
     from scripts.launch_airdesk import ensure_adb_installed, restore_connected_sync
 
     _lan_mode = not is_loopback_host(host)
@@ -235,9 +237,20 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool,
 
     def status_line() -> str:
         current = meta
-        if current is None or not current.usb_connected:
+        if current and current.usb_selection_required:
+            return '首次绑定请只连接目标副屏'
+        if current and current.tablet_eco_status == 'restore_pending':
+            return '等待副屏重连恢复设置'
+        if current is None:
             return WAITING
-        return f'USB 已连接 ({current.device_model})' if current.device_model else 'USB 已连接'
+        if not current.usb_connected:
+            return USB_HELP[app.state.airdesk.usb.status][0]
+        label = f'USB 已连接 ({current.device_model})' if current.device_model else 'USB 已连接'
+        detail = {
+            'applying': '正在开启省电', 'partial': '省电部分生效', 'failed': '省电未生效',
+            'restoring': '正在恢复设置', 'restore_failed': '恢复未完成',
+        }.get(current.tablet_eco_status)
+        return f'{label} · {detail}' if detail else label
 
     def eco_enabled() -> bool:
         current = meta
@@ -255,8 +268,9 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool,
                 with httpx.Client(timeout=30, trust_env=False) as client:
                     response = client.post(f'{url}/api/control', json={'type': 'tablet_eco_mode', 'enabled': enabled})
                     response.raise_for_status()
-                    if not response.json().get('ok'):
-                        raise RuntimeError('Backend rejected tablet eco command')
+                    result = response.json()
+                    if not result.get('ok'):
+                        LOG.info('Tablet eco action incomplete: %s', result.get('status'))
             except (httpx.HTTPError, ValueError, RuntimeError):
                 LOG.exception('Could not dispatch tablet eco command')
                 if not restore:
@@ -332,12 +346,12 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool,
                 return
             try:
                 state = getattr(app.state, 'airdesk', None)
-                meta = state.snapshot().meta if state is not None else None
+                meta = state.connection_meta() if state is not None else None
                 connected = bool(meta and meta.usb_connected)
                 applied = bool(connected and meta.tablet_eco_applied)
                 status = (status_line(), applied, eco_enabled())
                 if status != last_status:
-                    icon.title = ('AirDesk · ' + (status[0] if connected else '等待平板接入')
+                    icon.title = ('AirDesk · ' + status[0]
                                   + (' · 省电中' if applied else ''))[:127]
                     if (connected, applied) != icon_state:
                         icon.icon = render_tray_icon(connected, applied)
@@ -361,7 +375,7 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool,
         icon.visible = True
         if not restarted:
             try:
-                icon.notify('AirDesk 已在右下角托盘运行，右键图标可切换省电、恢复平板或退出。', 'AirDesk 已启动')
+                icon.notify('首次使用请右键托盘图标，选择「连接引导与诊断」，按提示连接平板。', 'AirDesk 已启动')
             except Exception:
                 pass
         start_worker(poll_status, icon)
@@ -386,12 +400,16 @@ def _run_tray(host: str, port: int, open_browser: bool, skip_adb: bool,
     item, menu = pystray.MenuItem, pystray.Menu
     icon = pystray.Icon('AirDesk', render_tray_icon(False, False), 'AirDesk · 等待平板接入', menu(
         item(lambda _: f'状态：{status_line()}', None, enabled=False),
+        item(f'连接引导与诊断 · {VERSION}', lambda *_: start_worker(webbrowser.open, f'{url}/setup')),
         *([item(f'局域网配对码: {lan_pin}', None, enabled=False)] if _lan_mode else []),
-        item('在平板打开（AirDesk App）', lambda icon, _: start_worker(_open_on_tablet_app, port, icon, current_serial())),
-        item('在平板打开（浏览器网页）', lambda *_: start_worker(_open_on_tablet_browser, port, current_serial())),
+        item('在平板打开（AirDesk App）', lambda icon, _: start_worker(_open_on_tablet_app, port, icon, current_serial()),
+             enabled=lambda _: bool(current_serial())),
+        item('在平板打开（浏览器网页）', lambda *_: start_worker(_open_on_tablet_browser, port, current_serial()),
+             enabled=lambda _: bool(current_serial())),
         item('在电脑浏览器打开', lambda *_: start_worker(webbrowser.open, url)),
         menu.SEPARATOR,
-        item('安装 / 更新平板 AirDesk App', lambda icon, _: start_worker(_install_tablet_app, icon, current_serial())),
+        item('安装 / 更新平板 AirDesk App', lambda icon, _: start_worker(_install_tablet_app, icon, current_serial()),
+             enabled=lambda _: bool(current_serial())),
         item('平板极致省电模式', lambda *_: start_worker(update_eco, False), checked=lambda _: eco_enabled()),
         item('立即恢复平板设置', lambda *_: start_worker(update_eco, True)),
         item('开机自动启动', toggle_autostart, checked=lambda _: autostart_enabled()),

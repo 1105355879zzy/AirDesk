@@ -33,15 +33,17 @@ from backend.collectors.lyrics_provider import LyricsProvider, Result
 from backend.collectors.media_collector import SETTINGS_PATH as DEFAULT_SETTINGS_PATH, MediaCollector
 from backend.collectors.netease_probe import upcoming_track_metas
 from backend.collectors.system_collector import SystemCollector
-from backend.collectors.weather_collector import WeatherCollector
+from backend.collectors.tablet_battery import BatterySession
+from backend.collectors.weather_collector import TTL_SECONDS as WEATHER_TTL, WeatherCollector
 from backend.demo_presets import DemoPresets
 from backend.schemas import (
     AirDeskCommand, AirDeskSnapshot, AiEventInput, ConnectionMeta, MediaState, SystemMetrics, TabletEcoOptions, WeatherState,
 )
 from backend.tablet_power import TabletPowerManager
-from backend.usb_manager import UsbManager
+from backend.usb_manager import USB_HELP, UsbManager
 
 PORT = int(os.getenv('AIRDESK_PORT', '18720'))
+VERSION = '2.0.0-rc.4'
 DIST = Path(__file__).resolve().parents[1] / 'frontend' / 'dist'
 LOG = logging.getLogger(__name__)
 
@@ -202,12 +204,15 @@ class AirDesk:
         self._last_usb_wall = time.time()
         self._last_usb_mono = time.monotonic()
         self.tablet_power = TabletPowerManager(adb_runner=self.usb._adb)
+        self.battery = BatterySession()
         self.skip_shutdown_restore: bool = False
         self.tablet_eco_mode = os.getenv('AIRDESK_TABLET_ECO', '1').strip().lower() not in {'0', 'false', 'off', 'no'}
         self.tablet_eco_options: TabletEcoOptions = self._load_eco_options()
         self.tablet_eco_applied = False
+        self.tablet_eco_status = 'waiting' if self.tablet_eco_mode else 'off'
         self.tablet_eco_summary: list[str] = []
         self._eco_applied_serial: str | None = None
+        self._eco_retry_at = 0.0
         self._eco_lock = asyncio.Lock()
         self.demo = DemoPresets()
         self.live_media = MediaState(preferred_source=self.media.preferred_source)
@@ -216,10 +221,10 @@ class AirDesk:
         self.subscribers: set[asyncio.Event] = set()
         self._media_lock = asyncio.Lock()
         self._track: tuple | None = None
-        self._lyric_job: asyncio.Task | None = None
+        self._lyric_job: asyncio.Task[Result] | None = None
         self._lyric_result: Result = ('none', [])
         self._lyric_queue_job: asyncio.Task[None] | None = None
-        self._lyric_queues: OrderedDict[str, float] = OrderedDict()
+        self._lyric_queue: tuple[str, float] | None = None
         self._lyric_prefetch_jobs: dict[str, asyncio.Task[Result]] = {}
         self._prefetched_lyrics: OrderedDict[str, tuple[float, Result]] = OrderedDict()
 
@@ -249,13 +254,20 @@ class AirDesk:
                                system=self.demo.system() if demo else self.metrics,
                                weather=self.demo.weather() if demo else self.weather,
                                daily=self.demo.daily_summary() if demo else self.daily_stats.summary(),
-                               meta=ConnectionMeta(server_time_ms=now, port=self.port, demo_mode=demo,
-                                                   usb_connected=self.usb_connected, device_model=self.device_model,
-                                                   tablet_eco_mode=self.tablet_eco_mode,
-                                                   tablet_eco_applied=self.tablet_eco_applied,
-                                                   tablet_eco_summary=self.tablet_eco_summary,
-                                                    tablet_eco_options=self.tablet_eco_options,
-                                                    build_id=self.build_id))
+                               meta=self.connection_meta(now))
+
+    def connection_meta(self, now: int | None = None) -> ConnectionMeta:
+        return ConnectionMeta(
+            server_time_ms=now if now is not None else int(time.time() * 1000),
+            port=self.port, demo_mode=self.demo.enabled,
+            demo_preset=self.demo.preset if self.demo.enabled else None,
+            usb_connected=self.usb_connected, device_model=self.device_model,
+            usb_selection_required=self.usb.selection_required, tablet_eco_mode=self.tablet_eco_mode,
+            tablet_eco_applied=self.tablet_eco_applied, tablet_eco_status=self.tablet_eco_status,
+            tablet_eco_summary=self.tablet_eco_summary, tablet_eco_options=self.tablet_eco_options,
+            tablet_battery=self.battery.reading,
+            build_id=self.build_id,
+        )
 
     def publish(self) -> None:
         for subscriber in self.subscribers:
@@ -289,20 +301,30 @@ class AirDesk:
             return entry[1]
         return None
 
-    def _schedule_lyric_prefetch(self, song_id: str) -> None:
+    def _schedule_lyric_prefetch(self, song_id: str | None) -> None:
         now = time.monotonic()
-        if self._lyric_queues.get(song_id, 0) > now:
+        if not song_id and not self._lyric_queue:
             return
-        self._lyric_queues[song_id] = now + 15
-        self._lyric_queues.move_to_end(song_id)
-        if len(self._lyric_queues) > 128:
-            self._lyric_queues.popitem(last=False)
+        if self._lyric_queue and self._lyric_queue[0] == song_id and self._lyric_queue[1] > now:
+            return
         if self._lyric_queue_job is not None:
             self._lyric_queue_job.cancel()
+        if not song_id:
+            self._lyric_queue = self._lyric_queue_job = None
+            self._retire_prefetches(set())
+            return
+        self._lyric_queue = (song_id, now + 15)
         self._lyric_queue_job = asyncio.create_task(self._prefetch_upcoming_lyrics(song_id))
 
+    def _retire_prefetches(self, keep: set[str]) -> None:
+        for stale in self._lyric_prefetch_jobs.keys() - keep:
+            self._lyric_prefetch_jobs.pop(stale).cancel()
+
     async def _prefetch_upcoming_lyrics(self, song_id: str) -> None:
-        for next_id, title, artist, album, duration_ms, _ in await asyncio.to_thread(upcoming_track_metas, song_id, 2):
+        upcoming = await asyncio.to_thread(upcoming_track_metas, song_id, 2)
+        # A prefetch promoted to the current song may still be serving the player.
+        self._retire_prefetches({song_id, *(row[0] for row in upcoming)})
+        for next_id, title, artist, album, duration_ms, _ in upcoming:
             if next_id == song_id or next_id in self._lyric_prefetch_jobs or self._cached_prefetched_lyrics(next_id):
                 continue
             self._lyric_prefetch_jobs[next_id] = asyncio.create_task(
@@ -312,6 +334,8 @@ class AirDesk:
     async def _prefetch_lyrics(self, title: str, artist: str, album: str, duration_ms: int, song_id: str) -> Result:
         try:
             result = await self.lyrics.fetch(title, artist, album, duration_ms, song_id)
+            if self._lyric_prefetch_jobs.get(song_id) is not asyncio.current_task():
+                return result
             # SMTC metadata can differ from playingList. Reuse prefetches by song ID.
             ttl = 900 if result[0] == 'not_found' else 30 * 86400
             self._prefetched_lyrics[song_id] = (time.monotonic() + ttl, result)
@@ -322,7 +346,8 @@ class AirDesk:
             LOG.exception('Lyrics prefetch failed for song %s', song_id)
             return 'not_found', []
         finally:
-            self._lyric_prefetch_jobs.pop(song_id, None)
+            if self._lyric_prefetch_jobs.get(song_id) is asyncio.current_task():
+                del self._lyric_prefetch_jobs[song_id]
 
     async def _load_track_lyrics(self, state: MediaState, song_id: str | None) -> Result:
         if song_id:
@@ -332,13 +357,28 @@ class AirDesk:
                 return await asyncio.shield(job)
         return await self.lyrics.fetch(state.title, state.artist, state.album, state.duration_ms, song_id)
 
+    def _on_lyrics_ready(self, job: asyncio.Task[Result]) -> None:
+        # Completion and track swaps run on the same event loop. Even a quick
+        # A → B → A must not apply the result from the first A.
+        if job is not self._lyric_job or job.cancelled():
+            return
+        self._lyric_job = None
+        try:
+            self._lyric_result = job.result()
+        except Exception:
+            LOG.exception('Lyrics lookup failed')
+            self._lyric_result = ('not_found', [])
+        self.live_media = self.live_media.model_copy(update={
+            'lyrics_status': self._lyric_result[0], 'lyrics': self._lyric_result[1],
+        })
+        self.publish()
+
     async def _refresh_media(self) -> None:
         prev = self.live_media
         state = await self.media.collect()
         song_id = getattr(self.media, 'last_netease_song_id', None)
         track = (state.title, state.artist, song_id) if state.is_available and (state.title or song_id) else None
-        if track and song_id:
-            self._schedule_lyric_prefetch(song_id)
+        self._schedule_lyric_prefetch(song_id if track else None)
         changed = False
         old_lyric_job = None
         if track != self._track:
@@ -349,15 +389,9 @@ class AirDesk:
                 old_lyric_job = self._lyric_job
             cached = self._cached_prefetched_lyrics(song_id) if song_id else None
             self._lyric_job = asyncio.create_task(self._load_track_lyrics(state, song_id)) if track and cached is None else None
+            if self._lyric_job is not None:
+                self._lyric_job.add_done_callback(self._on_lyrics_ready)
             self._lyric_result = cached if track and cached is not None else ('loading' if track else 'none', [])
-        if self._lyric_job is not None and self._lyric_job.done():
-            try:
-                self._lyric_result = self._lyric_job.result()
-            except Exception:
-                LOG.exception('Lyrics lookup failed')
-                self._lyric_result = ('not_found', [])
-            self._lyric_job = None
-            changed = True
         self.live_media = state.model_copy(update={
             'lyrics_status': self._lyric_result[0], 'lyrics': self._lyric_result[1],
             'audio_outputs': self.media.audio_outputs, 'active_audio_output_id': self.media.active_audio_output_id,
@@ -374,6 +408,7 @@ class AirDesk:
             or prev.available_sources != state.available_sources
             or prev.is_liked != state.is_liked
             or prev.can_like != state.can_like
+            or prev.seek_key != self.live_media.seek_key
             or prev.cover_data_url != self.live_media.cover_data_url
             or abs(self.live_media.position_ms - prev.position_ms) > 1500
         ):
@@ -381,11 +416,15 @@ class AirDesk:
         if old_lyric_job is not None:
             await asyncio.gather(old_lyric_job, return_exceptions=True)
 
-    async def poll_weather(self) -> None:
+    async def poll_weather(self) -> float | None:
         weather = await self.weather_collector.collect()
         if weather != self.weather:
             self.weather = weather
             self.publish()
+        # A restart can reuse a reading just seconds before it expires.
+        if weather.available:
+            return min(WEATHER_TTL, weather.updated_at / 1000 + WEATHER_TTL - time.time())
+        return None
 
     async def poll_system(self) -> None:
         self.metrics = await self.system.collect()
@@ -399,29 +438,78 @@ class AirDesk:
 
     def _clear_tablet_eco(self) -> None:
         self._eco_applied_serial = None
+        self._eco_retry_at = 0.0
         self.tablet_eco_applied = False
         self.tablet_eco_summary = []
+        self.tablet_eco_status = 'waiting' if self.tablet_eco_mode else 'off'
+        if not self.tablet_eco_mode:
+            try:
+                if self.tablet_power.has_backup():
+                    self.tablet_eco_status = 'restore_pending'
+            except (OSError, ValueError):
+                self.tablet_eco_status = 'restore_failed'
 
-    async def _sync_tablet_eco(self, executable: Path, serial: str, *, force: bool = False) -> None:
+    async def _sync_tablet_eco(self, executable: Path, serial: str, *, reuse_applied: bool = False) -> None:
         # Callers hold _eco_lock so a toggle cannot race a USB poll.
-        if not force and self.tablet_eco_mode and self._eco_applied_serial == serial:
-            return
-        self._clear_tablet_eco()
+        previous = tuple(self.tablet_eco_summary) if reuse_applied else ()
+        self._eco_applied_serial = None
+        self._eco_retry_at = 0.0
+        self.tablet_eco_applied = False
+        self.tablet_eco_summary = []
         try:
             if self.tablet_eco_mode:
+                self.tablet_eco_status = 'applying'
+                self.publish()
                 self.tablet_eco_applied, self.tablet_eco_summary = await self.tablet_power.apply_eco(
-                    executable, serial, self.tablet_eco_options,
+                    executable, serial, self.tablet_eco_options, already_applied=previous,
                 )
                 if self.tablet_eco_applied:
                     self._eco_applied_serial = serial
+                    self.tablet_eco_status = 'enabled'
+                else:
+                    self.tablet_eco_status = 'partial' if self.tablet_eco_summary else 'failed'
+                    self._eco_retry_at = time.monotonic() + 30
+            elif self.tablet_power.has_backup(serial):
+                self.tablet_eco_status = 'restoring'
+                self.publish()
+                restored = await self.tablet_power.restore(executable, serial)
+                self.tablet_eco_status = 'restored' if restored else 'restore_failed'
             else:
-                await self.tablet_power.restore(executable, serial)
+                self.tablet_eco_status = 'off'
         except (OSError, ValueError):
+            self.tablet_eco_status = 'failed' if self.tablet_eco_mode else 'restore_failed'
+            self._eco_retry_at = time.monotonic() + 30
             LOG.exception('Could not sync tablet eco settings for %s', serial)
+
+    async def poll_battery(self) -> None:
+        # Keep ADB latency out of both USB recovery and the settings lock.
+        session = self.battery
+        serial, executable = self.usb.last_serial, self.usb.last_executable
+        now = time.monotonic()
+        if not self.usb_connected or not serial or not executable or now < session.next_poll:
+            return
+        session.next_poll = now + 30
+        args = (executable, '-s', serial, 'shell', 'dumpsys', 'battery')
+        output = await self.usb._adb(*args)
+        # A single failed adb invocation need not discard half an hour of history.
+        # Never carry a reading over a reconnect or retry malformed device data.
+        if output is None and session.reading is not None:
+            await asyncio.sleep(.35)
+            if self.battery is not session or self.usb.last_serial != serial:
+                return
+            output = await self.usb._adb(*args)
+        if self.battery is not session or self.usb.last_serial != serial:
+            return
+        before = session.reading
+        session.record(output, time.monotonic())
+        if session.reading != before:
+            self.publish()
 
     async def poll_usb(self) -> None:
         wall, mono = time.time(), time.monotonic()
-        wall_drift = abs((wall - self._last_usb_wall) - (mono - self._last_usb_mono))
+        # A suspended PC can advance both clocks equally, leaving zero drift.
+        gap = mono - self._last_usb_mono
+        woke = gap > 15.0 or abs((wall - self._last_usb_wall) - gap) > 15.0
         self._last_usb_wall, self._last_usb_mono = wall, mono
 
         build_id = _read_build_id(self.dist)
@@ -430,23 +518,27 @@ class AirDesk:
             self.publish()
 
         def metadata():
-            return (self.usb_connected, self.device_model, self.tablet_eco_applied, self.tablet_eco_summary)
+            return (self.usb_connected, self.usb.selection_required, self.device_model,
+                    self.tablet_eco_status, self.tablet_eco_summary, self.battery.reading)
 
         async with self._eco_lock:
             before = metadata()
-            if wall_drift > 15.0:
+            previous_serial = self.usb.last_serial
+            if woke:
                 connected, model = await self.usb.check(force_verify=True)
             else:
                 connected, model = await self.usb.check()
             self.usb_connected, self.device_model = connected, model
             serial, executable = self.usb.last_serial, self.usb.last_executable
+            if woke or serial != previous_serial or (not connected and self.battery.next_poll):
+                self.battery = BatterySession()
             try:
                 if not connected:
                     self._clear_tablet_eco()
-                elif serial and executable:
+                elif serial and executable and (serial != previous_serial or mono >= self._eco_retry_at):
                     if self.tablet_eco_mode and self._eco_applied_serial != serial:
-                        await self._sync_tablet_eco(executable, serial)
-                    elif not self.tablet_eco_mode and self.tablet_power.has_backup(serial):
+                        await self._sync_tablet_eco(executable, serial, reuse_applied=previous_serial == serial)
+                    elif not self.tablet_eco_mode and (serial != previous_serial or self.tablet_eco_status != 'restored'):
                         await self._sync_tablet_eco(executable, serial)
             finally:
                 if metadata() != before:
@@ -460,10 +552,12 @@ class AirDesk:
                 return False, 'enabled_required'
             async with self._eco_lock:
                 self.tablet_eco_mode = bool(command.enabled)
-                if self.usb.last_executable and self.usb.last_serial:
+                if not self.usb.last_executable or not self.usb.last_serial:
+                    self._clear_tablet_eco()
+                elif not command.enabled or self._eco_applied_serial != self.usb.last_serial:
                     await self._sync_tablet_eco(self.usb.last_executable, self.usb.last_serial)
                 self.publish()
-            return True, 'enabled' if command.enabled else 'restored'
+                return self.tablet_eco_status in {'enabled', 'off', 'restored'}, self.tablet_eco_status
         if action == 'tablet_eco_options':
             if command.eco_options is None:
                 return False, 'eco_options_required'
@@ -477,13 +571,28 @@ class AirDesk:
                         return False, 'failed'
                     self.tablet_eco_options = command.eco_options
                 if self.tablet_eco_mode and self.usb.last_executable and self.usb.last_serial:
-                    await self._sync_tablet_eco(self.usb.last_executable, self.usb.last_serial, force=True)
+                    # Editing one switch must not clear cached apps or toggle radios again.
+                    await self._sync_tablet_eco(self.usb.last_executable, self.usb.last_serial, reuse_applied=True)
                 self.publish()
+                if self.tablet_eco_mode and self.tablet_eco_status in {'partial', 'failed'}:
+                    return False, self.tablet_eco_status
             return True, 'updated'
         if action == 'pomodoro_completed':
-            if command.minutes is None:
+            if self.demo.enabled:
+                return False, 'demo_mode'
+            if command.session_id is not None:
+                try:
+                    saved = self.daily_stats.record_session(
+                        command.session_id, command.duration_ms, command.ended_at, command.label,
+                    )
+                except (OverflowError, OSError, ValueError):
+                    return False, 'invalid_end_time'
+            elif command.minutes is not None:
+                saved = self.daily_stats.record_focus(command.minutes, command.label)
+            else:
                 return False, 'minutes_required'
-            self.daily_stats.record_focus(command.minutes, command.label)
+            if not saved:
+                return False, 'save_failed'
             self.publish()
             return True, 'recorded'
         if action == 'demo_mode':
@@ -491,6 +600,24 @@ class AirDesk:
             if self.demo.enabled:
                 self.daily_stats.break_media()
             applied = True
+        elif action == 'media_seek':
+            # The displayed track may already have changed while the finger was down.
+            media = self.demo.media(int(time.time() * 1000)) if self.demo.enabled else self.live_media
+            if not media.seek_key or command.seek_key != media.seek_key:
+                return False, 'track_changed'
+            if command.position_ms is None or command.position_ms >= media.duration_ms:
+                return False, 'invalid_position'
+            if self.demo.enabled:
+                self.demo.seek(command.position_ms)
+                applied = True
+            else:
+                async with self._media_lock:
+                    if self.demo.enabled or self.live_media.seek_key != media.seek_key:
+                        return False, 'track_changed'
+                    applied = await self.media.seek(media.seek_key, command.position_ms)
+                    if applied:
+                        self.daily_stats.break_media()
+                        await self._refresh_media()
         elif (action == 'media_volume' and command.volume is None
               or action == 'ai_acknowledge' and not command.task_id
               or action == 'media_set_source' and not MediaCollector.valid_source(command.source)
@@ -498,9 +625,9 @@ class AirDesk:
             applied = False
         elif self.demo.enabled and (action != 'ai_acknowledge' or command.task_id.startswith('demo:')):
             applied = self.demo.control(action, command.volume, command.task_id, source=command.source,
-                                        device_id=command.device_id)
+                                        device_id=command.device_id, alert_seq=command.alert_seq)
         elif action == 'ai_acknowledge':
-            applied = self.ai.acknowledge(command.task_id)
+            applied = self.ai.acknowledge(command.task_id, command.alert_seq)
         elif action == 'media_like_toggle':
             applied, status = await self.media.toggle_like()
             if applied:
@@ -552,13 +679,33 @@ class AirDesk:
 
 
 async def periodic(action, interval: float) -> None:
+    """Poll at a fixed cadence unless the result specifies a delay to the next refresh."""
     while True:
         start = time.monotonic()
+        delay = None
         try:
-            await action()
+            delay = await action()
         except Exception:
             LOG.exception('AirDesk poll failed: %s', action.__name__)
-        await asyncio.sleep(max(0.05, interval - (time.monotonic() - start)))
+        if delay is None:
+            delay = interval - (time.monotonic() - start)
+        await asyncio.sleep(max(0.05, delay))
+
+
+def _socket_frame(current: AirDeskSnapshot, previous: AirDeskSnapshot | None) -> str:
+    if previous is None:
+        return current.model_dump_json(by_alias=True)
+
+    # Only media and meta have continuously changing clocks. Other sections
+    # are replaced whole, including empty arrays and explicit nulls.
+    exclude = {key: True for key in ('ai', 'system', 'weather', 'daily')
+               if getattr(previous, key) == getattr(current, key)}
+    for key in ('media', 'meta'):
+        before, after = getattr(previous, key), getattr(current, key)
+        exclude[key] = {field for field in type(after).model_fields
+                        if getattr(before, field) == getattr(after, field)}
+    delta = current.model_dump_json(by_alias=True, exclude=exclude)
+    return '{"delta":' + delta + '}'
 
 
 class SpaFiles(StaticFiles):
@@ -585,7 +732,8 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
             state = app.state.airdesk = AirDesk(port, LyricsProvider(client), client, dist=dist)
             workers = [asyncio.create_task(periodic(poll, interval)) for poll, interval in (
                 (state.poll_media, 0.25), (state.poll_audio, 1.5), (state.poll_system, 1.5),
-                (state.poll_ai, 1.0), (state.poll_usb, 3.0), (state.poll_weather, 1800.0))]
+                (state.poll_ai, 1.0), (state.poll_usb, 3.0), (state.poll_battery, 3.0),
+                (state.poll_weather, WEATHER_TTL))]
             try:
                 yield
             finally:
@@ -594,11 +742,29 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
                 await asyncio.gather(*workers, return_exceptions=True)
                 await state.close()
 
-    app = FastAPI(title='AirDesk', lifespan=lifespan)
+    app = FastAPI(title='AirDesk', version=VERSION, lifespan=lifespan)
 
     @app.get('/api/health')
     async def health():
         return {'ok': True}
+
+    @app.get('/setup', include_in_schema=False)
+    async def setup_page(request: Request):
+        if not _loopback_request(request):
+            raise HTTPException(403)
+        return Response(Path(__file__).with_name('setup.html').read_bytes(), media_type='text/html',
+                        headers={'Cache-Control': 'no-store'})
+
+    @app.get('/api/setup', include_in_schema=False)
+    async def setup_status(request: Request, response: Response):
+        if not _loopback_request(request):
+            raise HTTPException(403)
+        response.headers['Cache-Control'] = 'no-store'
+        state = request.app.state.airdesk
+        status = state.usb.status
+        title, hint = USB_HELP[status]
+        return {'version': VERSION, 'build': state.build_id, 'port': state.port, 'status': status,
+                'title': title, 'hint': hint, 'eco': state.tablet_eco_status}
 
     @app.get('/api/lan-status')
     async def lan_status(request: Request):
@@ -620,8 +786,8 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
 
     @app.post('/api/control', dependencies=[Depends(_require_lan_pin)])
     async def control(command: AirDeskCommand, request: Request):
-        if command.type == 'pomodoro_completed' and command.minutes is None:
-            raise HTTPException(422, 'minutes is required for pomodoro_completed')
+        if command.type == 'pomodoro_completed' and command.minutes is None and command.session_id is None:
+            raise HTTPException(422, 'A focus session or minutes is required for pomodoro_completed')
         if command.type == 'tablet_eco_mode' and command.enabled is None:
             raise HTTPException(422, 'enabled is required for tablet_eco_mode')
         if command.type == 'tablet_eco_options' and command.eco_options is None:
@@ -635,6 +801,8 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
         if command.type == 'media_set_audio_output' and not command.device_id:
             raise HTTPException(422, 'deviceId is required for media_set_audio_output')
         applied, status = await request.app.state.airdesk.command(command)
+        if applied and command.type == 'pomodoro_completed' and command.session_id is not None:
+            return {'ok': True, 'status': status, 'sessionId': command.session_id}
         return {'ok': applied, 'status': status}
 
     @app.post('/api/ai-event', dependencies=[Depends(_require_lan_pin)])
@@ -667,9 +835,14 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
         state.subscribers.add(updated)
 
         async def send():
+            compact = socket.query_params.get('compact') == '1'
+            previous = None
             while True:
                 updated.clear()
-                await asyncio.wait_for(socket.send_json(state.snapshot().model_dump(by_alias=True)), timeout=2.0)
+                current = state.snapshot()
+                await asyncio.wait_for(socket.send_text(_socket_frame(current, previous)), timeout=2.0)
+                if compact:
+                    previous = current
                 try:
                     await asyncio.wait_for(updated.wait(), timeout=1)
                 except TimeoutError:

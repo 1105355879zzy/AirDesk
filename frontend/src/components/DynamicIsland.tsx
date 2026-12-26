@@ -1,15 +1,24 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, CircleAlert, Hand, Pause, Play, RotateCcw, Sparkles, Timer, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, CircleAlert, Eye, EyeOff, Hand, Pause, Play, Plus, RotateCcw, Square, X } from 'lucide-react';
 import type { AirDeskCommand, AiActivityItem, AiPhase, AiProvider, AiTaskState, AiTaskStatus } from '../types/airdesk';
-import type { UsePomodoroResult } from '../hooks/usePomodoro';
+import { canExtend, countdownCaption, finishLabel, formatElapsed, formatTimer, formatWorkTime, startBreak, type UsePomodoroResult } from '../hooks/usePomodoro';
+import { workPresetFor } from '../hooks/focusJournal';
+import TimerOrbit from './focus/TimerOrbit';
+import { useEscape } from '../hooks/useEscape';
+import './island.css';
 
 interface DynamicIslandProps {
+  expanded: boolean;
+  setExpanded: (open: boolean) => void;
   activeTask: AiTaskState | null;
   tasks: AiTaskState[];
+  privateTasks: boolean;
+  setPrivateTasks: (enabled: boolean) => void;
   connected: boolean;
   pomodoro: UsePomodoroResult;
+  onOpenFocus: () => void;
   suppressStandalonePomo?: boolean;
-  sendCommand: (cmd: AirDeskCommand) => void;
+  postControl: (cmd: AirDeskCommand, signal?: AbortSignal) => Promise<Response>;
 }
 
 const PROVIDER_LABEL: Record<AiProvider, string> = {
@@ -59,9 +68,12 @@ const AURA_COLOR: Partial<Record<AiTaskStatus, string>> = {
   error: '240, 96, 120',
 };
 
-/**
- * Official-inspired dark-mode-adapted provider marks crafted by 0.8x Claude Opus 5.5.
- */
+// Mask the display model once, before it reaches the capsule, panel or accessibility labels.
+function statusOnly(task: AiTaskState): AiTaskState {
+  return { ...task, label: PROVIDER_LABEL[task.provider], summary: '', steps: [], recentTrail: [],
+    touchedFiles: [], actionVerb: undefined, actionTarget: undefined };
+}
+
 function ProviderEmblem({ provider, size = 18 }: { provider: AiProvider; size?: number }) {
   const uid = useId().replace(/:/g, '');
   const common = {
@@ -192,16 +204,6 @@ export function normalizeProgress(task: AiTaskState): number | null {
   return null;
 }
 
-function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const mm = String(m).padStart(2, '0');
-  const ss = String(s).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
 function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -245,7 +247,7 @@ function PhaseRail({ phase }: { phase: AiPhase }) {
 
 function ActivityTrail({ trail, now }: { trail: AiActivityItem[]; now: number }) {
   return (
-    <div className="mt-2.5 border-t border-white/[0.06] pt-2">
+    <div className="mt-2 border-t border-white/[0.06] pt-1.5">
       <p className="mb-1 text-[11px] text-white/45">最近足迹</p>
       <ul className="space-y-1">
         {trail.slice(-5).reverse().map(({ phase, verb, target, timestamp }, index) => (
@@ -318,80 +320,13 @@ function StatusGlyph({ status, size = 'md' }: { status: AiTaskStatus; size?: 'sm
   return <span className="block h-1.5 w-1.5 rounded-full bg-white/40" />;
 }
 
-function ProgressHairline({ value, stepTotal, status, quiet = false }: { value: number | null; stepTotal?: number | null; status: AiTaskStatus; quiet?: boolean }) {
-  const tone = STATUS_TONE[status];
-  const running = status === 'thinking' || status === 'working';
-  const track = 'relative h-[3.5px] w-full overflow-hidden rounded-full bg-white/[0.11]';
-
-  if (value == null) {
-    return (
-      <div className={track}>
-        {running && (
-          <div
-            className="ad-indeterminate absolute inset-y-0 left-0 w-[42%] rounded-full"
-            style={{
-              background: `linear-gradient(90deg, transparent, ${tone.solid}, rgba(255,255,255,0.92), ${tone.solid}, transparent)`,
-              boxShadow: `0 0 12px ${tone.glow}`,
-              opacity: quiet ? 0.78 : 1,
-              animationDuration: quiet ? '2.8s' : undefined,
-            }}
-          />
-        )}
-      </div>
-    );
-  }
-
-  const pct = Math.max(0, Math.min(100, value));
-  const stepSpan = running && pct < 100
-    ? (stepTotal && stepTotal > 0 ? Math.min(100 - pct, 100 / stepTotal) : Math.min(100 - pct, 16))
-    : 0;
-  const showFlow = running && pct > 0 && pct < 100;
-
+function ProgressHairline({ value, status }: { value: number; status: AiTaskStatus }) {
   return (
-    <div className="relative h-[3.5px] w-full">
-      <div className={track}>
-        {running && stepSpan > 0 && (
-          <span
-            aria-hidden
-            className={`absolute inset-y-0 rounded-r-full ${quiet ? 'ad-step-pulse-quiet' : 'ad-step-pulse'}`}
-            style={{
-              left: `${pct}%`,
-              width: `${stepSpan}%`,
-              background: `linear-gradient(90deg, ${tone.solid}, ${tone.glow} 65%, transparent)`,
-              opacity: quiet ? 0.24 : 0.36,
-            }}
-          />
-        )}
-        <div
-          className="absolute inset-y-0 left-0 overflow-hidden rounded-full transition-[width] duration-[900ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
-          style={{ width: `${pct}%`, background: tone.solid, opacity: quiet ? 0.82 : 1, boxShadow: `0 0 12px ${tone.glow}` }}
-        >
-          {showFlow && (
-            <span
-              aria-hidden
-              className="ad-progress-flow pointer-events-none absolute inset-y-0 left-0 w-[54%] rounded-full"
-              style={{
-                background: quiet
-                  ? 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.28) 28%, rgba(255,255,255,0.72) 55%, rgba(255,255,255,0.24) 80%, transparent 100%)'
-                  : 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.42) 28%, rgba(255,255,255,0.96) 55%, rgba(255,255,255,0.38) 80%, transparent 100%)',
-                animationDuration: quiet ? '2.9s' : undefined,
-              }}
-            />
-          )}
-        </div>
-      </div>
-      {showFlow && (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute top-1/2 h-[5px] w-[10px] -translate-y-1/2 -translate-x-[70%] rounded-full transition-[left] duration-[900ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
-          style={{
-            left: `${pct}%`,
-            background: quiet ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.98)',
-            boxShadow: `0 0 10px ${tone.solid}, 0 0 4px rgba(255,255,255,0.85)`,
-          }}
-        />
-      )}
-    </div>
+    <span role="progressbar" aria-label="任务进度" aria-valuenow={Math.round(value)}
+      className="block h-[3px] w-full overflow-hidden rounded-full bg-white/10">
+      <span className="block h-full origin-left rounded-full transition-transform duration-500 motion-reduce:transition-none"
+        style={{ transform: `scaleX(${value / 100})`, background: STATUS_TONE[status].solid }} />
+    </span>
   );
 }
 
@@ -408,58 +343,283 @@ function stepText(task: AiTaskState): string | null {
   return null;
 }
 
-export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, suppressStandalonePomo = false, sendCommand }: DynamicIslandProps) {
-  const [expanded, setExpanded] = useState(false);
+function TaskDetail({ task, now, connected, onAcknowledge }: {
+  task: AiTaskState; now: number; connected: boolean; onAcknowledge: () => Promise<boolean>;
+}) {
+  const [ack, setAck] = useState<'idle' | 'sending' | 'failed'>('idle');
+  const read = task.status !== 'completed' && !task.needsAttention;
+  const acknowledge = async () => {
+    setAck('sending');
+    setAck(await onAcknowledge() ? 'idle' : 'failed');
+  };
+  const quietTask = isQuiet(task, now);
+  const t = STATUS_TONE[task.status];
+  const p = normalizeProgress(task);
+  const st = stepText(task);
+  const el = taskElapsedText(task, now);
+  return (
+    <div className="ad-task-detail" aria-label="任务详情" role="region" tabIndex={0}>
+      <div className="flex items-center gap-2">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/[0.06]">
+          <ProviderEmblem provider={task.provider} size={15} />
+        </span>
+        <span className="text-[13px] font-medium text-white/80">
+          {PROVIDER_LABEL[task.provider]}
+        </span>
+        {el && <span className="font-mono text-[12px] tabular-nums text-white/55">{el}</span>}
+        <span className={`ml-auto flex items-center gap-1.5 text-[11.5px] font-medium ${quietTask ? 'text-white/55' : t.text}`}>
+          {!quietTask && <StatusGlyph status={task.status} size="sm" />}
+          {quietTask ? `${formatActivityAge(task.updatedAt, now)}更新` : STATUS_LABEL[task.status]}
+        </span>
+      </div>
+      {(task.summary || task.label !== PROVIDER_LABEL[task.provider]) &&
+        <p className="ad-task-title">{task.summary || task.label}</p>}
+      <div className="ad-task-actions">
+        {p != null && <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <ProgressHairline value={p} status={task.status} />
+          <span className="shrink-0 font-mono text-[12px] tabular-nums text-white/65">{st ?? `${Math.round(p)}%`}</span>
+        </div>}
+        {(task.status === 'completed' || task.status === 'waiting_user' || task.status === 'error') && <button
+          type="button"
+          onClick={acknowledge}
+          disabled={!connected || read || ack === 'sending'}
+          className={`ad-task-ack ml-auto flex h-11 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-colors duration-150 active:scale-95 ${
+            task.needsAttention && connected
+              ? 'bg-white/[0.92] text-[#0b0c10] shadow-[0_6px_20px_-8px_rgba(255,255,255,0.5)]'
+              : 'bg-white/[0.06] text-white/55 hover:bg-white/[0.1]'
+          }`}
+        >
+          <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+          {read ? '已读' : !connected ? '等待重连' : ack === 'sending' ? '同步中…'
+            : ack === 'failed' ? '重新同步' : task.status === 'completed' ? '归档' : '标为已读'}
+        </button>}
+      </div>
+      {task.phase && <div className="mt-2"><PhaseRail phase={task.phase} /></div>}
+      {task.status === 'completed' && task.touchedFiles?.length > 0 && (
+        <div className="mt-2.5">
+          <div className="mb-1.5 text-[12px] text-white/55">本次改动</div>
+          <ul className="flex flex-wrap gap-1.5">
+            {task.touchedFiles.slice(0, 6).map((file, index) => (
+              <li key={`${file}-${index}`} title={file} className="max-w-full truncate rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-white/75">
+                {file}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {task.steps && task.steps.length > 0 && (
+        <ul className="ad-task-steps">
+          {task.steps.map((step, idx) => {
+            const done = step.status === 'done';
+            const running = step.status === 'in_progress';
+            const failed = step.status === 'failed';
+            return (
+              <li key={`${step.title}-${idx}`} className="flex items-center gap-2.5 text-[12.5px]">
+                {done ? (
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-[#93e3bf]">
+                    <Check className="h-2.5 w-2.5" strokeWidth={2.8} />
+                  </span>
+                ) : running ? (
+                  <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                    <span className="ad-breathe-dot h-2 w-2 rounded-full bg-[#8fd0ff] shadow-[0_0_8px_rgba(120,195,255,0.7)]" />
+                  </span>
+                ) : failed ? (
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#f27a8f]" />
+                ) : (
+                  <span className="ml-0.5 h-3 w-3 shrink-0 rounded-full border border-white/25" />
+                )}
+                <span
+                  className={`[overflow-wrap:anywhere] ${
+                    done
+                      ? 'text-white/40 line-through decoration-white/20'
+                      : running
+                        ? 'font-medium text-white/95'
+                        : failed
+                          ? 'text-[#f6a3b1]'
+                          : 'text-white/50'
+                  }`}
+                >
+                  {step.title}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!!task.recentTrail?.length && <ActivityTrail trail={task.recentTrail} now={now} />}
+    </div>
+  );
+}
+
+function TaskList({ tasks, current, now, select, reveal }: {
+  tasks: AiTaskState[]; current: string; now: number; select: (id: string) => void; reveal: number;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const selected = useRef<HTMLButtonElement>(null);
+  const index = tasks.findIndex(task => task.id === current);
+  useLayoutEffect(() => {
+    const rail = list.current;
+    if (!rail) return;
+    const showSelection = () => {
+      const button = selected.current;
+      if (!button) return;
+      const r = rail.getBoundingClientRect();
+      const b = button.getBoundingClientRect();
+      if (b.left < r.left || b.right > r.right) rail.scrollLeft += b.left - r.left - (r.width - b.width) / 2;
+      if (b.top < r.top || b.bottom > r.bottom) rail.scrollTop += b.top - r.top - (r.height - b.height) / 2;
+    };
+    showSelection();
+    // WebView 114 fires scrollend for the programmatic jump and again when
+    // its existing fling settles. Keep the selection visible until new input.
+    const cancel = () => rail.removeEventListener('scrollend', showSelection);
+    rail.addEventListener('scrollend', showSelection);
+    rail.addEventListener('keydown', cancel);
+    rail.addEventListener('pointerdown', cancel);
+    rail.addEventListener('wheel', cancel, { passive: true });
+    window.addEventListener('resize', showSelection);
+    return () => {
+      cancel();
+      rail.removeEventListener('keydown', cancel);
+      rail.removeEventListener('pointerdown', cancel);
+      rail.removeEventListener('wheel', cancel);
+      window.removeEventListener('resize', showSelection);
+    };
+  }, [current, index, reveal]);
+  return (
+    <div ref={list} className="ad-task-list" role="group" aria-label="选择任务">
+      {tasks.map(task => {
+        const quiet = isQuiet(task, now);
+        const active = current === task.id;
+        const tone = STATUS_TONE[task.status];
+        return (
+          <button type="button" key={task.id} ref={active ? selected : undefined} aria-pressed={active}
+            onClick={() => select(task.id)} style={{ '--task-color': tone.solid } as React.CSSProperties}>
+            <span className="flex items-center gap-1.5">
+              <ProviderEmblem provider={task.provider} size={16} />
+              <span className="truncate">{PROVIDER_LABEL[task.provider]}</span>
+              <span className={`ml-auto flex shrink-0 items-center gap-1.5 text-xs ${quiet ? 'text-white/60' : tone.text}`}>
+                {task.needsAttention && <span className="size-1.5 rounded-full bg-current"><span className="sr-only">未读</span></span>}
+                {quiet ? '静默' : STATUS_LABEL[task.status]}
+              </span>
+            </span>
+            <span className="mt-1 block truncate text-xs text-white/65">
+              {task.summary || [stepText(task), taskElapsedText(task, now)].filter(Boolean).join(' · ') || task.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export default memo(function DynamicIsland({ expanded, setExpanded, activeTask, tasks, connected, privateTasks, setPrivateTasks,
+  pomodoro, onOpenFocus, suppressStandalonePomo = false, postControl }: DynamicIslandProps) {
+  const [visible, setVisible] = useState(!document.hidden);
+  useEffect(() => {
+    const onVisibility = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [reveal, setReveal] = useState(0);
+  const capsuleRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [held, setHeld] = useState(false);
+  const interruption = useRef<number | null>(null);
+  const mounted = expanded || held;
   const [cycleIndex, setCycleIndex] = useState(0);
-  const [dismissed, setDismissed] = useState<Record<string, number>>({});
 
   const [archivedIds, setArchivedIds] = useState<Record<string, number>>({});
   const isArchived = useCallback(
     (task: AiTaskState) => task.status === 'completed' && task.updatedAt <= (archivedIds[task.id] ?? -Infinity),
     [archivedIds],
   );
-  const visibleTasks = useMemo(() => tasks.filter((task) => task.status !== 'idle' && !isArchived(task)), [tasks, isArchived]);
+  const visibleTasks = useMemo(() => {
+    const all = activeTask && !tasks.some(t => t.id === activeTask.id) ? [activeTask, ...tasks] : tasks;
+    const rank = (task: AiTaskState) => {
+      const unread = task.needsAttention;
+      if (unread && task.status === 'waiting_user') return 0;
+      if (unread && task.status === 'error') return 1;
+      if (task.status === 'working' || task.status === 'thinking') return 2;
+      if (unread && task.status === 'completed') return 3;
+      return task.status === 'completed' ? 5 : 4;
+    };
+    const visible = all.filter(t => t.status !== 'idle' && !isArchived(t)).sort((a, b) =>
+      rank(a) - rank(b) || (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id));
+    return privateTasks ? visible.map(statusOnly) : visible;
+  }, [tasks, activeTask, isArchived, privateTasks]);
   const runningTasks = useMemo(
+    // Updates can reorder the server list several times inside one rotation.
     () => visibleTasks.filter((t) => t.status === 'working' || t.status === 'thinking'),
     [visibleTasks]
   );
 
   // Calmly rotate spotlight every 7s ONLY when 2+ AI tasks are actively working and none urgently needs attention
-  const urgentTask = useMemo(
-    () => visibleTasks.find((t) => t.status === 'waiting_user' || t.status === 'error') ?? null,
-    [visibleTasks]
-  );
-  const shouldRotate = !expanded && !urgentTask && runningTasks.length > 1;
+  const topTask = visibleTasks[0] ?? null;
+  const shouldRotate = !mounted && (topTask?.status === 'working' || topTask?.status === 'thinking') && runningTasks.length > 1;
 
   useEffect(() => {
-    if (!shouldRotate) {
-      setCycleIndex(0);
+    if (!visible || !shouldRotate) {
       return;
     }
     const id = window.setInterval(() => {
       setCycleIndex((idx) => (idx + 1) % runningTasks.length);
     }, 7000);
     return () => window.clearInterval(id);
-  }, [shouldRotate, runningTasks.length]);
+  }, [visible, shouldRotate, runningTasks.length]);
 
-  const spotlightTask = activeTask && isArchived(activeTask) ? visibleTasks[0] ?? null : activeTask;
-  const displayedTask = shouldRotate
-    ? runningTasks[cycleIndex % runningTasks.length] ?? spotlightTask
-    : spotlightTask;
+  const displayedTask = mounted ? visibleTasks.find(t => t.id === selectedId) ?? topTask
+    : shouldRotate ? runningTasks[cycleIndex % runningTasks.length] : topTask;
 
   const aiActive = displayedTask != null && displayedTask.status !== 'idle';
   const pomoActive = pomodoro.status !== 'idle';
   const showStandalonePomo = !aiActive && pomoActive && !suppressStandalonePomo;
   const isActive = aiActive || showStandalonePomo;
-  const hasLiveTimer = visibleTasks.some(
-    (t) => t.status === 'working' || t.status === 'thinking' || t.status === 'waiting_user'
-  );
-  const now = useNow(hasLiveTimer || expanded || displayedTask?.status === 'working' || displayedTask?.status === 'thinking');
+  // The real panel can finish folding without retaining focus or handling a tap.
+  // Reverse from the current reveal, including rapid tap-open-tap sequences.
+  useLayoutEffect(() => {
+    const cap = capsuleRef.current, panel = panelRef.current;
+    const start = interruption.current ?? (expanded ? 1 : 0);
+    interruption.current = null;
+    if (!cap || !panel || !isActive || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setHeld(false);
+      return;
+    }
+    const end = expanded ? 0 : 1;
+    const width = cap.offsetWidth, height = cap.offsetHeight;
+    const outline = (k: number) =>
+      `inset(0 max(0px, ${50 * k}% - ${width * k / 2}px) calc(${100 * k}% - ${height * k}px) round ${26 - 2 * k}px)`;
+    const motion = panel.animate({ clipPath: [outline(start), outline(end)] }, {
+      duration: expanded ? 270 : 215,
+      easing: expanded ? 'cubic-bezier(.22,.75,.22,1)' : 'cubic-bezier(.32,.06,.17,1)',
+      fill: 'both',
+    });
+    if (expanded) setHeld(true);
+    else motion.onfinish = () => setHeld(false);
+    return () => {
+      motion.onfinish = null;
+      const progress = motion.effect?.getComputedTiming().progress;
+      if (progress != null && progress < 1) interruption.current = start + (end - start) * progress;
+      motion.cancel();
+    };
+  }, [expanded, mounted, isActive]);
+  const now = useNow(visible && (expanded || displayedTask?.status === 'working' ||
+    displayedTask?.status === 'thinking' || displayedTask?.status === 'waiting_user'));
   const quiet = displayedTask != null && isQuiet(displayedTask, now);
   const emblemRef = useRef<HTMLSpanElement>(null);
   const previousEvent = useRef<{ taskId?: string; seq?: number }>({});
   const displayedId = displayedTask?.id;
   const eventSeq = displayedTask?.eventSeq;
+  const unread = visibleTasks.filter(t => t.needsAttention);
+  const nextUnread = () => {
+    const next = unread[(unread.findIndex(t => t.id === displayedId) + 1) % unread.length];
+    if (!next) return;
+    setSelectedId(next.id);
+    if (next.id === displayedId) {
+      setReveal(n => n + 1);
+      panelRef.current?.querySelector('.ad-task-detail')?.scrollTo(0, 0);
+    }
+  };
 
   useEffect(() => {
     const prior = previousEvent.current;
@@ -474,58 +634,70 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
     return () => glint?.cancel();
   }, [displayedId, eventSeq]);
 
-  const secondaryTasks = useMemo(
-    () => visibleTasks.filter((t) => t.id !== displayedTask?.id),
-    [visibleTasks, displayedTask?.id]
-  );
-
+  useEscape(expanded, () => setExpanded(false));
   useEffect(() => {
-    if (!isActive && visibleTasks.length === 0) setExpanded(false);
-  }, [isActive, visibleTasks.length]);
+    if (!expanded) return;
+    if (!isActive) setExpanded(false);
+    else panelRef.current?.focus({ preventScroll: true });
+    return () => capsuleRef.current?.focus({ preventScroll: true });
+  }, [expanded, isActive, setExpanded]);
 
-  const acknowledge = (task: AiTaskState) => {
-    setDismissed((d) => ({ ...d, [task.id]: task.alertSeq }));
-    sendCommand({ type: 'ai_acknowledge', taskId: task.id });
-  };
-
-  const acknowledgeOrArchive = (task: AiTaskState) => {
-    acknowledge(task);
-    if (task.status !== 'completed') return;
-    setArchivedIds((ids) => ({ ...ids, [task.id]: task.updatedAt }));
-    if (visibleTasks.length === 1) setExpanded(false);
+  const acknowledgeOrArchive = async (task: AiTaskState) => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await postControl({ type: 'ai_acknowledge', taskId: task.id, alertSeq: task.alertSeq }, controller.signal);
+      if (!response.ok || !(await response.json()).ok) return false;
+      if (task.status === 'completed') {
+        setArchivedIds(ids => ({ ...ids, [task.id]: Math.max(ids[task.id] ?? 0, task.updatedAt) }));
+      }
+      // Only the live snapshot can clear the alert and its attention glow.
+      return true;
+    } catch {
+      return false;
+    } finally {
+      window.clearTimeout(timeout);
+    }
   };
 
   const aiAuraTask = visibleTasks.find(
-    (t) => t.needsAttention && dismissed[t.id] !== t.alertSeq && AURA_COLOR[t.status] != null
+    (t) => t.needsAttention && AURA_COLOR[t.status] != null
   );
   const aiAuraActive = aiAuraTask != null;
-  const pomoAuraActive = pomodoro.status === 'finished' && pomodoro.needsAttention;
+  const pomoAuraActive = !suppressStandalonePomo && pomodoro.status === 'finished' && pomodoro.needsAttention;
   const auraActive = aiAuraActive || pomoAuraActive;
   const auraRgb = aiAuraActive && aiAuraTask
     ? (AURA_COLOR[aiAuraTask.status] ?? '255,255,255')
     : pomoAuraActive
-      ? '168, 139, 250'
+      ? '159, 220, 205'
       : '255,255,255';
 
   const progress = displayedTask ? normalizeProgress(displayedTask) : null;
   const tone = aiActive && displayedTask
     ? STATUS_TONE[displayedTask.status]
-    : pomodoro.status === 'finished'
-      ? { solid: '#c4b5fd', glow: 'rgba(168,139,250,0.55)', text: 'text-[#ddd6fe]' }
-      : { solid: '#a78bfa', glow: 'rgba(167,139,250,0.45)', text: 'text-[#c4b5fd]' };
+    : { solid: '#a4e8d6', glow: 'rgba(164,232,214,0.5)', text: 'text-[#a4e8d6]' };
   const steps = displayedTask ? stepText(displayedTask) : null;
   const elapsed = taskElapsedText(displayedTask, now);
-  const trail = displayedTask?.recentTrail?.slice(-5) ?? [];
+  const urgent = displayedTask?.needsAttention &&
+    (displayedTask.status === 'waiting_user' || displayedTask.status === 'error');
+  const islandWidth = aiActive ? (urgent ? 440 : 336) : pomodoro.label.length > 4 ? 268 : 214;
   const activeStep = displayedTask?.status === 'working'
     ? displayedTask.steps?.find((step) => step.status === 'in_progress')
     : undefined;
   const isStopwatch = pomodoro.mode === 'stopwatch';
-  const pomoText = formatElapsed(isStopwatch ? pomodoro.elapsedMs : pomodoro.remainingMs);
-  const pomoProgress = isStopwatch
-    ? ((pomodoro.elapsedMs % (25 * 60_000)) / (25 * 60_000)) * 100
-    : pomodoro.totalMs > 0
-      ? Math.max(0, Math.min(100, ((pomodoro.totalMs - pomodoro.remainingMs) / pomodoro.totalMs) * 100))
-      : 100;
+  const nextWork = pomodoro.kind === 'break' ? workPresetFor(pomodoro) : null;
+  const nextTime = nextWork ? formatWorkTime(nextWork) : '';
+  const resume = () => {
+    pomodoro.resumeWork();
+    if (!aiActive) setExpanded(false);
+  };
+  const pomoText = formatTimer(pomodoro);
+  const timerState = pomodoro.status === 'finished' ? (pomodoro.kind === 'break' ? '已结束' : '已完成') : pomodoro.status === 'paused' ? '已暂停'
+    : isStopwatch ? '正计时' : countdownCaption(pomodoro);
+  const timerKind = pomodoro.kind === 'break' ? '休息' : '专注';
+  const finished = pomodoro.status === 'finished';
+  const brief = pomodoro.status === 'paused' ? '暂停' : timerKind;
+  const TimerLine = suppressStandalonePomo ? 'div' : 'button';
 
   return (
     <>
@@ -536,7 +708,7 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
         style={{ opacity: auraActive ? 1 : 0 }}
       >
         <div
-          className="ad-aura absolute inset-0"
+          className={`absolute inset-0 ${auraActive ? 'ad-aura' : ''}`}
           style={{
             boxShadow: `inset 0 0 0 1px rgba(${auraRgb},0.22), inset 0 0 60px 6px rgba(${auraRgb},0.22), inset 0 0 160px 24px rgba(${auraRgb},0.1)`,
             borderRadius: 'inherit',
@@ -545,36 +717,39 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
       </div>
 
       {/* Tap-away backdrop for the popover */}
-      {expanded && (
-        <button
-          aria-label="关闭任务列表"
-          className="fixed inset-0 z-40 cursor-default bg-black/20 backdrop-blur-[2px]"
-          onClick={() => setExpanded(false)}
-        />
-      )}
+      <button
+        tabIndex={-1}
+        disabled={!expanded}
+        aria-hidden={!expanded}
+        aria-label={aiActive ? '关闭任务列表' : '收起计时面板'}
+        className="ad-island-shade fixed inset-0 z-40 cursor-default"
+        onClick={() => setExpanded(false)}
+      />
 
       {/* Center top slot — width mathematically bounded so it NEVER touches left clock (~92px) or right button (~64px) */}
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-50 flex flex-col items-center pt-4">
+      <div className="ad-island-slot pointer-events-none fixed inset-x-0 top-0 z-50 flex flex-col items-center pt-4"
+        data-expanded={expanded}>
         {/* ── Capsule ── */}
         <button
           type="button"
-          onClick={() => isActive && setExpanded((v) => !v)}
+          ref={capsuleRef}
+          disabled={!isActive || expanded}
+          aria-hidden={!isActive || expanded}
+          aria-label={showStandalonePomo ? `${pomodoro.label} · ${timerState} ${pomoText}` : undefined}
+          onClick={() => {
+            if (!expanded) setSelectedId(displayedId);
+            setExpanded(!expanded);
+          }}
           aria-expanded={expanded}
-          className={`ad-island-capsule ad-obsidian relative overflow-hidden rounded-full transition-[width,height,opacity,transform] duration-[700ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`ad-island-capsule ad-obsidian relative overflow-hidden rounded-full transition-[width,height,opacity,transform] duration-[450ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
             isActive ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
           style={{
-            width: aiActive
-              ? 'min(440px, calc(100vw - var(--ad-island-gutter, 208px)))'
-              : pomoActive
-                ? 'min(300px, calc(100vw - var(--ad-island-gutter, 208px)))'
-                : !connected
-                  ? 34
-                  : 0,
-            height: isActive ? 52 : !connected ? 14 : 0,
+            width: isActive ? `min(${islandWidth}px, calc(100vw - var(--ad-island-gutter, 208px)))` : !connected ? 34 : 0,
+            height: isActive ? (urgent ? 50 : 44) : !connected ? 14 : 0,
             opacity: isActive || !connected ? 1 : 0,
             transform: isActive ? 'scale(1)' : 'scale(0.9)',
-            boxShadow: isActive
+            boxShadow: urgent || pomoAuraActive
               ? `inset 0 1px 0 rgba(255,255,255,0.1), 0 18px 50px -18px rgba(0,0,0,0.85), 0 0 34px -12px ${tone.glow}`
               : undefined,
           }}
@@ -584,49 +759,34 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
             className="absolute inset-0 flex items-center justify-center transition-opacity duration-500"
             style={{ opacity: !isActive && !connected ? 1 : 0 }}
           >
-            <span className="ad-breathe-dot block h-[5px] w-[5px] rounded-full bg-[#f5b862]" />
+            <span className={`block h-[5px] w-[5px] rounded-full bg-[#f5b862] ${!isActive && !connected ? 'ad-breathe-dot' : ''}`} />
           </span>
 
-          {/* Active AI content — bespoke geometric emblem + multi-AI stacked badge + calm summary */}
+          {/* One status, one action and at most one numeric readout. */}
           {aiActive && displayedTask && (
-            <span key={displayedTask.id} className="ad-rise absolute inset-0 flex flex-col justify-center px-4">
-              <span className="flex items-center gap-2.5">
-                {quiet ? (
-                  <span aria-hidden className="flex size-[18px] shrink-0 items-center justify-center">
-                    <span className="size-1.5 rounded-full bg-[#a9b6ff]/65 ad-breathe-dot motion-reduce:animate-none" />
-                  </span>
-                ) : <StatusGlyph status={displayedTask.status} />}
-
-                {/* Official-adapted emblem (+ stacked mini-emblem if 2+ AI tasks are active) */}
-                <span
-                  className="relative flex shrink-0 items-center"
-                  title={PROVIDER_LABEL[displayedTask.provider]}
-                >
+            <span key={displayedTask.id} className="ad-island-content ad-rise absolute inset-0 flex flex-col justify-center px-3.5">
+              <span className="flex items-center gap-2">
+                <span className="flex shrink-0 items-center" title={PROVIDER_LABEL[displayedTask.provider]}>
+                  <span className="sr-only">{PROVIDER_LABEL[displayedTask.provider]}</span>
                   <span
                     ref={emblemRef}
-                    className="flex h-7 w-7 items-center justify-center rounded-[9px] bg-white/[0.05] ring-1 ring-white/[0.08]"
-                    style={{
-                      filter:
-                        !quiet && (displayedTask.status === 'working' || displayedTask.status === 'thinking')
-                          ? `drop-shadow(0 0 6px ${PROVIDER_ACCENT[displayedTask.provider]}44)`
-                          : undefined,
-                    }}
+                    className="grid size-6 place-items-center rounded-full"
+                    style={{ backgroundColor: `${PROVIDER_ACCENT[displayedTask.provider]}16` }}
                   >
-                    <ProviderEmblem provider={displayedTask.provider} size={17} />
+                    <ProviderEmblem provider={displayedTask.provider} size={16} />
                   </span>
-                  {secondaryTasks.length > 0 && (
-                    <span className="-ml-1.5 flex h-6 items-center gap-0.5 rounded-full bg-[#141722] pl-1 pr-1.5 text-[10px] font-medium tabular-nums text-white/75 ring-1 ring-white/[0.12]">
-                      <ProviderEmblem provider={secondaryTasks[0].provider} size={13} />
-                      {secondaryTasks.length > 1 && <span>+{secondaryTasks.length - 1}</span>}
+                  {visibleTasks.length > 1 && (
+                    <span className="ad-island-extra ml-1 text-[10px] tabular-nums text-white/55">
+                      +{visibleTasks.length - 1}
                     </span>
                   )}
                 </span>
 
                 <span className={`shrink-0 text-[12px] font-medium ${quiet ? 'text-white/55' : tone.text}`}>
-                  {quiet ? STATUS_LABEL.thinking : STATUS_LABEL[displayedTask.status]}
+                  {quiet ? '静默' : STATUS_LABEL[displayedTask.status]}
                 </span>
 
-                {!quiet && displayedTask.status === 'working' && !displayedTask.steps?.length &&
+                {!expanded && !quiet && displayedTask.status === 'working' && !displayedTask.steps?.length &&
                   displayedTask.actionVerb && displayedTask.actionTarget ? (
                     <span className="min-w-0 flex-1 overflow-hidden text-left">
                       <span
@@ -637,104 +797,86 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
                         <span className="font-mono text-[12.5px] text-white/92">{displayedTask.actionTarget}</span>
                       </span>
                     </span>
-                  ) : <CalmSummaryText text={activeStep?.title || displayedTask.summary || displayedTask.label} />}
+                  ) : <CalmSummaryText text={expanded ? PROVIDER_LABEL[displayedTask.provider]
+                    : activeStep?.title || displayedTask.summary || displayedTask.label} />}
 
                 <span className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums text-white/45">
-                  {steps && <span className="text-white/60">{steps}</span>}
-                  {trail.length > 0 && (
-                    <span aria-hidden className="flex shrink-0 items-center gap-[3px]">
-                      {trail.map(({ phase, timestamp }, index) => {
-                        const color = PHASE_COLOR[phase];
-                        const distance = trail.length - 1 - index;
-                        return (
-                          <span
-                            key={`${timestamp}-${index}`}
-                            className="size-1 rounded-full"
-                            style={{
-                              backgroundColor: color,
-                              opacity: 1 - distance * 0.13,
-                              boxShadow: distance === 0 ? `0 0 5px ${color}` : undefined,
-                            }}
-                          />
-                        );
-                      })}
-                    </span>
-                  )}
                   {pomoActive && (
-                    <span className="flex items-center gap-1 rounded-full bg-[#a78bfa]/15 px-1.5 py-[2px] text-[#d8ccff]">
-                      <Timer className="h-3 w-3" strokeWidth={2} />
-                      {pomoText}
+                    <span className="ad-island-active-timer flex items-center gap-1">
+                      <TimerOrbit size={18} timer={pomodoro} />
+                      {finished ? `${timerKind}${pomodoro.kind === 'break' ? '结束' : '完成'}` : pomoText}
                     </span>
                   )}
-                  {!pomoActive && elapsed && <span className="text-white/50">{elapsed}</span>}
+                  {!pomoActive && <span className="ad-island-extra text-white/55">{steps ?? elapsed}</span>}
                   <ChevronDown
                     className={`h-3.5 w-3.5 text-white/40 transition-transform duration-500 ${expanded ? 'rotate-180' : ''}`}
                     strokeWidth={2}
                   />
                 </span>
               </span>
-              <span className="mt-1.5 block px-[2px]">
-                <ProgressHairline value={progress} stepTotal={displayedTask.stepTotal} status={displayedTask.status} quiet={quiet} />
-              </span>
+              {progress != null && (
+                <span className="mt-1 block px-1">
+                  <ProgressHairline value={progress} status={displayedTask.status} />
+                </span>
+              )}
             </span>
           )}
 
           {/* Standalone Pomodoro capsule when AI is idle */}
           {showStandalonePomo && (
-            <span className="ad-rise absolute inset-0 flex flex-col justify-center px-4">
-              <span className="flex items-center gap-2.5">
-                <span className="flex h-5 w-5 items-center justify-center">
-                  <Timer className="h-4 w-4 text-[#c4b5fd]" strokeWidth={1.9} />
-                </span>
-                <span className="rounded-full bg-[#a78bfa]/15 px-2 py-[2px] text-[11px] font-medium text-[#ddd6fe]">
-                  {pomodoro.status === 'finished' ? '计时结束' : pomodoro.status === 'paused' ? '已暂停' : pomodoro.label}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-left text-[13px] text-white/75">
-                  {pomodoro.status === 'finished'
-                    ? `${pomodoro.label}已完成`
-                    : isStopwatch
-                      ? '正向计时'
-                      : '专注沉淀'}
-                </span>
-                <span className="flex shrink-0 items-center gap-1.5 font-mono text-[13.5px] font-medium tabular-nums text-white/90">
-                  {pomoText}
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 text-white/40 transition-transform duration-500 ${expanded ? 'rotate-180' : ''}`}
-                    strokeWidth={2}
-                  />
-                </span>
-              </span>
-              <span className="mt-1.5 block px-[2px]">
-                <div className="relative h-[3.5px] w-full overflow-hidden rounded-full bg-white/[0.11]">
-                  <div
-                    className="absolute inset-y-0 left-0 rounded-full bg-[#a78bfa] transition-[width] duration-300"
-                    style={{ width: `${pomoProgress}%`, boxShadow: '0 0 10px rgba(167,139,250,0.65)' }}
-                  />
-                </div>
-              </span>
+            <span className="ad-island-clock ad-rise">
+              <TimerOrbit size={26} timer={pomodoro} />
+              <span className="ad-timer-name truncate">{pomodoro.label}</span>
+              <span className="ad-timer-brief">{brief}</span>
+              {finished ? <span className="ad-timer-result">{timerState}</span> : <time>{pomoText}</time>}
+              <ChevronDown size={14} className={`text-white/50 transition-transform ${expanded ? 'rotate-180' : ''}`} />
             </span>
           )}
         </button>
 
         {/* ── Expanded Multi-Task Popover ── */}
-        {expanded && (
+        {mounted && (
           <div
-            className="ad-drop ad-obsidian pointer-events-auto mt-3 w-[min(520px,84vw)] overflow-hidden rounded-[26px] !bg-[#0b0d13]/96 p-2"
-            role="dialog"
-            aria-label="灵动岛面板"
+            ref={panelRef}
+            tabIndex={-1}
+            inert={!expanded}
+            aria-hidden={!expanded}
+            data-alone={!aiActive}
+            data-multiple={visibleTasks.length > 1}
+            className="ad-island-panel ad-obsidian pointer-events-auto w-[min(498px,calc(100vw-24px))] overscroll-contain rounded-[26px] p-2 outline-none"
+            role={expanded ? 'dialog' : undefined}
+            aria-label={aiActive ? '任务与提醒' : '专注计时'}
           >
             {pomoActive && (
-              <div className="mb-1.5 rounded-[20px] border border-[#a78bfa]/20 bg-[#a78bfa]/[0.07] px-4 py-3.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <Timer className="h-4 w-4 text-[#c4b5fd]" strokeWidth={1.9} />
-                    <span className="text-[13px] font-medium text-[#ddd6fe]">
-                      {pomodoro.label} · {pomodoro.status === 'finished' ? '已完成' : pomodoro.status === 'paused' ? '已暂停' : isStopwatch ? '正向计时' : '倒计时'}
-                    </span>
+              <div className="ad-island-timer" data-state={pomodoro.status} data-kind={pomodoro.kind}>
+                {!aiActive && <button type="button" className="ad-island-fold" aria-label="收起" onClick={() => setExpanded(false)}>
+                  <ChevronDown size={18} strokeWidth={1.7} />
+                </button>}
+                <TimerLine className="ad-island-clock-line" type={suppressStandalonePomo ? undefined : 'button'}
+                  aria-label={suppressStandalonePomo ? undefined : `打开专注页面 · ${pomodoro.label} · ${timerState} ${pomoText}`}
+                  onClick={suppressStandalonePomo ? undefined : () => {
+                    setExpanded(false);
+                    onOpenFocus();
+                  }}>
+                  <TimerOrbit size={aiActive ? 34 : 46} timer={pomodoro} />
+                  <span className="min-w-0">
+                    <span className="ad-timer-title">{pomodoro.label}</span>
+                    <small>{timerState}{!suppressStandalonePomo && <ChevronRight size={13} aria-hidden />}</small>
+                  </span>
+                  <time>{pomoText}</time>
+                </TimerLine>
+                {nextWork && (pomodoro.status === 'finished' ? (
+                  <div className="ad-island-next">
+                    <span>接下来</span><strong>{nextWork.label}</strong>
                   </div>
-                  <span className="font-mono text-[18px] font-medium tabular-nums text-white">{pomoText}</span>
-                </div>
-                <div className="mt-3 flex items-center gap-2">
+                ) : (
+                  <button type="button" className="ad-island-next" onClick={resume}
+                    aria-label={`结束休息并开始${nextWork.label}，${nextTime}`}>
+                    <span>回到</span><strong>{nextWork.label}</strong>
+                    <span>{nextTime}<Play size={12} fill="currentColor" /></span>
+                  </button>
+                ))}
+                <div className="ad-island-timer-actions mt-3 flex items-center gap-2 [&_button]:min-h-11">
                   {pomodoro.status === 'finished' ? (
                     <button
                       type="button"
@@ -745,7 +887,7 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
                       className="flex h-9 items-center gap-1.5 rounded-full bg-white/[0.92] px-4 text-[12px] font-medium text-[#0b0c10]"
                     >
                       <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
-                      知道了
+                      {nextWork ? '暂不开始' : '完成'}
                     </button>
                   ) : (
                     <button
@@ -764,143 +906,69 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
                       )}
                     </button>
                   )}
-                  <button
+                  {pomodoro.status !== 'finished' && !isStopwatch && (
+                    <button type="button" onClick={pomodoro.extend} disabled={!canExtend(pomodoro)}
+                      aria-label={canExtend(pomodoro) ? '加时 5 分钟' : '加时已达上限'}
+                      className="flex items-center gap-1 rounded-full bg-white/[0.08] px-3 text-xs text-white disabled:opacity-45">
+                      <Plus size={14} />5 分钟
+                    </button>
+                  )}
+                  {pomodoro.status === 'finished' ? <button
+                    type="button"
+                    aria-label={nextWork ? `回到${nextWork.label}，${nextTime}` : undefined}
+                    onClick={() => {
+                      if (nextWork) return resume();
+                      startBreak(pomodoro);
+                      if (!aiActive) setExpanded(false);
+                    }}
+                    className="flex min-w-0 items-center gap-2 rounded-full bg-white/[0.1] px-3.5 text-[12px] text-white"
+                  >
+                    {nextWork ? <><Play size={13} fill="currentColor" />继续专注<span>{nextTime}</span></>
+                      : `休息 ${pomodoro.breakMinutes} 分钟`}
+                  </button> : <button
                     type="button"
                     onClick={() => {
-                      if (isStopwatch) pomodoro.finishSession();
-                      else pomodoro.reset();
+                      pomodoro.finishSession();
                       if (!aiActive) setExpanded(false);
                     }}
                     className="flex h-9 items-center gap-1.5 rounded-full bg-white/[0.06] px-3.5 text-[12px] text-white/65 hover:bg-white/[0.1] hover:text-white"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" /> {isStopwatch ? '收存结束' : '结束'}
-                  </button>
+                    {pomodoro.kind === 'work' && pomodoro.elapsedMs < 60_000 ? <RotateCcw size={14} /> : <Square size={13} />}
+                    {finishLabel(pomodoro)}
+                  </button>}
                 </div>
               </div>
             )}
 
-            {(aiActive || visibleTasks.length > 0) && (
+            {aiActive && displayedTask && (
               <>
-                <div className="flex items-center justify-between px-3 pb-1.5 pt-2">
-                  <span className="flex items-center gap-2 text-[12px] font-medium tracking-[0.08em] text-white/50">
-                    <Sparkles className="h-3.5 w-3.5" strokeWidth={1.8} />
-                    AI 任务 · {visibleTasks.length}
-                  </span>
+                <div className="ad-task-heading">
+                  <span>AI 任务 <span className="ml-1 font-mono text-white/55">{visibleTasks.length}</span></span>
+                  {unread.length > 0 && (
+                    <button type="button" className="ad-task-next" onClick={nextUnread} aria-label={`查看未读提醒，共 ${unread.length} 条`}>
+                      未读 {unread.length} <ChevronRight size={13} />
+                    </button>
+                  )}
+                  <button type="button" className="ad-task-privacy" role="switch" aria-label="本机仅显示 AI 状态"
+                    aria-checked={privateTasks} onClick={() => setPrivateTasks(!privateTasks)}>
+                    {privateTasks ? <EyeOff size={16} /> : <Eye size={16} />}
+                    <span>{privateTasks ? '仅状态' : '显示内容'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setExpanded(false)}
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-white/45 transition-colors hover:bg-white/[0.06] hover:text-white/80"
+                    className="flex size-11 items-center justify-center rounded-full text-white/60 transition-colors hover:bg-white/[0.06] hover:text-white/80"
                     aria-label="收起"
                   >
                     <X className="h-4 w-4" strokeWidth={1.8} />
                   </button>
                 </div>
-                <div className="ad-no-scrollbar max-h-[60vh] space-y-1.5 overflow-y-auto">
-                  {visibleTasks.map((task) => {
-                    const quietTask = isQuiet(task, now);
-                    const t = STATUS_TONE[task.status];
-                    const p = normalizeProgress(task);
-                    const st = stepText(task);
-                    const el = taskElapsedText(task, now);
-                    const acked = dismissed[task.id] === task.alertSeq;
-                    return (
-                      <div
-                        key={task.id}
-                        className="rounded-[20px] border border-white/[0.05] bg-white/[0.025] px-4 py-3.5"
-                      >
-                        {task.phase && <PhaseRail phase={task.phase} />}
-                        <div className="flex items-center gap-2">
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/[0.06]">
-                            <ProviderEmblem provider={task.provider} size={15} />
-                          </span>
-                          <span className="text-[12px] font-medium text-white/75">
-                            {PROVIDER_LABEL[task.provider]}
-                          </span>
-                          <span className={`ml-auto flex items-center gap-1.5 text-[11.5px] font-medium ${quietTask ? 'text-white/55' : t.text}`}>
-                            {!quietTask && <StatusGlyph status={task.status} size="sm" />}
-                            {quietTask ? STATUS_LABEL.thinking : STATUS_LABEL[task.status]}
-                          </span>
-                        </div>
-                        <p className="mt-1.5 text-[14px] leading-snug text-white/90">{task.summary}</p>
-                        {task.status === 'completed' && task.touchedFiles?.length > 0 && (
-                          <div className="mt-2.5">
-                            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-white/45">
-                              <span>本次改动</span>
-                              {el && <span className="font-mono tabular-nums">耗时 {el}</span>}
-                            </div>
-                            <ul className="flex flex-wrap gap-1.5">
-                              {task.touchedFiles.slice(0, 6).map((file, index) => (
-                                <li key={`${file}-${index}`} title={file} className="max-w-full truncate rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-white/75">
-                                  {file}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        {task.steps && task.steps.length > 0 && (
-                          <ul className="mt-2.5 space-y-1.5 rounded-[14px] border border-white/[0.04] bg-black/25 px-3 py-2.5">
-                            {task.steps.map((step, idx) => {
-                              const done = step.status === 'done';
-                              const running = step.status === 'in_progress';
-                              const failed = step.status === 'failed';
-                              return (
-                                <li key={`${step.title}-${idx}`} className="flex items-center gap-2.5 text-[12.5px]">
-                                  {done ? (
-                                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-[#93e3bf]">
-                                      <Check className="h-2.5 w-2.5" strokeWidth={2.8} />
-                                    </span>
-                                  ) : running ? (
-                                    <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                                      <span className="ad-breathe-dot h-2 w-2 rounded-full bg-[#8fd0ff] shadow-[0_0_8px_rgba(120,195,255,0.7)]" />
-                                    </span>
-                                  ) : failed ? (
-                                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#f27a8f]" />
-                                  ) : (
-                                    <span className="ml-0.5 h-3 w-3 shrink-0 rounded-full border border-white/25" />
-                                  )}
-                                  <span
-                                    className={`truncate ${
-                                      done
-                                        ? 'text-white/40 line-through decoration-white/20'
-                                        : running
-                                          ? 'font-medium text-white/95'
-                                          : failed
-                                            ? 'text-[#f6a3b1]'
-                                            : 'text-white/50'
-                                    }`}
-                                  >
-                                    {step.title}
-                                  </span>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
-                        {!!task.recentTrail?.length && <ActivityTrail trail={task.recentTrail} now={now} />}
-                        <div className="mt-3 flex items-center gap-3">
-                          <div className="flex-1">
-                            <ProgressHairline value={p} stepTotal={task.stepTotal} status={task.status} quiet={quietTask} />
-                          </div>
-                          <span className="font-mono text-[11px] tabular-nums text-white/40">
-                            {[st, task.status === 'completed' && task.touchedFiles?.length ? null : el].filter(Boolean).join(' · ')}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => acknowledgeOrArchive(task)}
-                            disabled={task.status !== 'completed' && acked && !task.needsAttention}
-                            className={`flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 ${
-                              task.needsAttention && !acked
-                                ? 'bg-white/[0.92] text-[#0b0c10] shadow-[0_6px_20px_-8px_rgba(255,255,255,0.5)]'
-                                : 'bg-white/[0.06] text-white/55 hover:bg-white/[0.1]'
-                            }`}
-                          >
-                            <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
-                            {task.status === 'completed' ? '归档' : task.needsAttention && !acked ? '确认' : '已读'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="ad-task-body">
+                  {visibleTasks.length > 1 && <TaskList tasks={visibleTasks} current={displayedTask.id}
+                    now={now} select={setSelectedId} reveal={reveal} />}
+                  <TaskDetail key={`${displayedTask.id}:${displayedTask.alertSeq}`} task={displayedTask} now={now}
+                    connected={connected}
+                    onAcknowledge={() => acknowledgeOrArchive(displayedTask)} />
                 </div>
               </>
             )}
@@ -909,4 +977,4 @@ export default function DynamicIsland({ activeTask, tasks, connected, pomodoro, 
       </div>
     </>
   );
-}
+});

@@ -1,0 +1,487 @@
+.ad-focus {
+  --accent: #ffe1ac;
+  --ink: #fff5df;
+  --face-y: 32%;
+  --rail: min(33vw, 54dvh, 432px);
+  --available: var(--rail);
+  color: var(--ink);
+}
+.ad-focus[data-scene=eclipse] { --accent: #ffde94; --ink: #fff0cd; --face-x: 23%; --face-y: 32%; --rail: min(26vw, 40dvh, 368px); }
+.ad-focus-art[data-scene=eclipse] > canvas { image-rendering: pixelated; transition: none; }
+.ad-focus[data-scene=sea] { --ink: #f1f5ff; --accent: #dceaff; --face-x: 65%; --face-y: 35%; }
+.ad-focus-art[data-live]::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background-position: center; background-size: cover;
+}
+.ad-focus-art[data-scene=sea]::before { background-image: url('../../assets/focus/still-sea.webp'); }
+.ad-focus-art[data-scene=eclipse]::before { background-image: url('../../assets/focus/still-eclipse.webp'); }
+@media (orientation: portrait) {
+  .ad-focus-art[data-scene=sea]::before { background-image: url('../../assets/focus/still-sea-v.webp'); }
+  .ad-focus-art[data-scene=eclipse]::before { background-image: url('../../assets/focus/still-eclipse-v.webp'); }
+}
+.ad-focus-art[data-live=true]::before { visibility: hidden; transition: visibility 0s 700ms; }
+.ad-focus-art[data-scene=eclipse][data-live=true]::before { transition: none; }
+.ad-focus-art[data-live=false] canvas { transition: none; }
+.ad-focus-art { position: absolute; inset: 0; isolation: isolate; }
+.ad-focus-art[inert] * { animation-play-state: paused; }
+@keyframes ad-scene-blend { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .ad-focus-art[data-arriving=true] { animation: ad-scene-blend 415ms cubic-bezier(.38,0,.19,1) both; }
+}
+.ad-focus button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  border-radius: 99px;
+  white-space: nowrap;
+  transition: background-color .18s, color .18s, transform .18s;
+}
+.ad-focus button:active { transform: scale(.965); }
+.ad-focus .ad-focus-adjust {
+  min-height: 44px;
+  max-width: 100%;
+  border-radius: 14px;
+  touch-action: none;
+  cursor: ns-resize;
+  color: inherit;
+  text-shadow: inherit;
+}
+.ad-focus .ad-focus-adjust:active { transform: none; }
+.ad-focus .ad-focus-adjust:hover { background: transparent; color: var(--accent); }
+.ad-focus button svg { flex-shrink: 0; }
+.ad-focus-fade { transition: opacity .19s ease-out, visibility .19s; }
+.ad-focus[data-calm="true"] .ad-focus-fade:not(:focus-visible, :has(:focus-visible)) {
+  visibility: hidden; opacity: 0; pointer-events: none; transition-duration: .6s;
+}
+/* Keep the dial, task and time in place behind an open panel. The controls
+   would otherwise peek through the gap between the panel and the dock. */
+main:not([data-trying]) .ad-view-layer[aria-hidden=false][inert] .ad-focus-fade {
+  visibility: hidden;
+  opacity: 0;
+  transition-duration: 110ms;
+}
+.ad-focus-header {
+  position: absolute;
+  z-index: 2;
+  inset: max(10px,env(safe-area-inset-top)) 22px auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  font-size: 13px;
+  text-shadow: 0 1px 5px #0009;
+  pointer-events: none;
+}
+.ad-focus-header button { pointer-events: auto; }
+.ad-focus-log { max-width: min(50vw - 252px, 254px); min-width: 0; color: #f3f4f8ca; }
+.ad-focus-log > span { display: block; line-height: 44px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ad-focus-log button { display: flex; max-width: 100%; }
+.ad-focus-log .ad-song-row { max-width: 100%; }
+.ad-log-short { display: none; }
+.ad-focus-log .ad-focus-song { --stamp-size: 30px; font-size: 13px; border-radius: 9px; }
+.ad-focus-scene { min-width: 76px; color: var(--accent); }
+.ad-focus-face {
+  pointer-events: none;
+  position: absolute;
+  left: var(--face-x, 50%);
+  top: var(--face-y);
+  translate: -50% -50%;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: max-content;
+  max-width: 94vw;
+  text-shadow: 0 2px 18px #0004;
+}
+.ad-focus-face > :is(button, .ad-focus-actions), .ad-focus-title :is(button, .ad-label-sheet) { pointer-events: auto; }
+.ad-focus .ad-focus-digits {
+  width: var(--available); height: max(44px, .31 * var(--available)); display: grid; place-items: center;
+}
+.ad-focus-numbers {
+  display: flex; align-items: flex-end; gap: 4%;
+  width: 90%;
+}
+.ad-focus-numbers > span:first-child { width: 51%; }
+.ad-focus-numbers .ad-focus-seconds { width: 45%; color: var(--accent); opacity: .84; }
+.ad-focus-numbers[data-hours=true] > span:first-child { width: 66%; }
+.ad-focus-numbers[data-hours=true] .ad-focus-seconds { width: 30%; }
+.ad-focus-numbers[data-wide=true] > span:first-child { width: 71%; }
+.ad-focus-numbers[data-wide=true] .ad-focus-seconds { width: 25%; }
+.ad-focus-digits :is(.ad-star-type, .ad-pixel-type) { display: block; width: 100%; height: auto; }
+.ad-focus-digits .ad-star-type { stroke-width: 4.3; }
+.ad-focus-seconds .ad-star-type { stroke-width: 5.5; }
+.ad-focus-digits .ad-pixel-type { opacity: .95; }
+.ad-focus-face[data-long=true] .ad-focus-digits { width: min(1.18 * var(--available), 80vw); }
+.ad-focus-title, .ad-focus-face > :is(.ad-duration-end, .ad-focus-complete) {
+  position: absolute; bottom: calc(100% + clamp(3px, 1.3vmin, 15px));
+  display: flex; align-items: center; justify-content: center;
+  min-height: 44px; width: max-content; max-width: max(170px, var(--available));
+  font-size: clamp(14px, 1.85vmin, 18px); white-space: nowrap;
+}
+.ad-focus-title .ad-focus-mode {
+  flex: none; color: var(--accent); gap: 6px; padding-inline: 6px; opacity: .85;
+}
+.ad-focus-mode::before { content: ''; width: 1px; height: .8em; background: currentColor; opacity: .42; margin-right: 6px; }
+.ad-focus-label {
+  letter-spacing: .08em; min-width: 44px;
+  max-width: min(var(--available), 400px); padding: 0 6px;
+}
+.ad-focus-label .truncate { min-width: 0; }
+.ad-focus-label .ad-focus-state { flex-shrink: 0; letter-spacing: .02em; }
+.ad-focus[data-calm=true] .ad-focus-label { opacity: .78; }
+.ad-focus-complete { display: flex; align-items: center; min-height: 44px; gap: 7px; }
+.ad-focus-complete .ad-focus-state { white-space: nowrap; }
+.ad-focus-label svg { opacity: .7; }
+.ad-focus-state { color: var(--accent); margin-left: 4px; font-size: .85em; }
+.ad-focus-state::before { content: '·'; padding-right: 10px; }
+.ad-label-sheet {
+  margin: auto; padding: 0; width: min(418px, 100vw - 20px); max-width: none;
+  max-height: calc(100dvh - 12px); overscroll-behavior: contain;
+  color: #f2f5fb; text-shadow: none; font-size: 14px;
+  background: linear-gradient(120deg, #19202c, #10141c);
+  border: 1px solid #e2ecff26; border-radius: 22px; box-shadow: 0 18px 70px #0008;
+}
+.ad-label-sheet::backdrop { background: #02050b99; }
+.ad-focus-edit { padding: 10px 18px 14px; }
+.ad-focus-edit header { display: flex; align-items: center; gap: 12px; font-size: 17px; margin-bottom: 8px; }
+.ad-focus-edit header small { font-size: 13px; color: #b1bccb; }
+.ad-focus-edit header button { width: 44px; color: #bfcadb; margin: 0 -8px 0 auto; }
+.ad-label-entry { display: flex; gap: 8px; }
+.ad-label-entry input {
+  min-width: 0; flex: 1; background: #ffffff0e; border-radius: 12px; padding: 0 13px;
+  font-size: 16px; user-select: text; caret-color: var(--accent);
+}
+.ad-label-entry input:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+.ad-focus-edit .ad-label-entry button { background: var(--accent); color: #131721; width: 82px; border-radius: 12px; }
+.ad-label-entry button:disabled { opacity: .5; }
+.ad-label-presets { display: grid; grid-template-columns: repeat(6, 1fr); margin-top: 10px; }
+.ad-label-presets button[aria-pressed=true] { background: #ffffff10; color: var(--accent); }
+.ad-label-recent {
+  display: flex; gap: 6px; align-items: center; border-top: 1px solid #ffffff17; margin-top: 6px; padding-top: 6px;
+  color: #c0cbd9; font-size: 13px;
+}
+.ad-label-recent > svg { flex: none; margin: 0 4px; }
+.ad-label-recent button { flex: auto; min-width: 44px; padding: 0 7px; }
+.ad-focus-edit button:active { background: #ffffff15; }
+@media (max-width: 420px), (max-height: 280px) {
+  .ad-focus-edit { padding: 4px 10px 8px; }
+  .ad-focus-edit header { margin: 0; font-size: 16px; }
+  .ad-label-presets { margin-top: 5px; font-size: 13px; }
+}
+@media (max-height: 220px) {
+  .ad-label-recent { display: none; }
+}
+/* Use the same sky and centre line as the resting timer. The native modal
+   guards the artwork, shortcuts and bottom bar against stray touches. */
+.ad-focus[data-tuning] :is(.ad-focus-face, .ad-focus-header) { visibility: hidden; }
+.ad-duration-sheet {
+  --width: min(94vw, clamp(260px, 1.16 * var(--rail), 420px));
+  --gap: clamp(6px, 1.7vmin, 18px);
+  position: fixed;
+  inset: max(136px, var(--face-y)) auto auto clamp(var(--width) / 2 + 6px, var(--face-x, 50%), 100% - var(--width) / 2 - 6px);
+  translate: -50% -50%;
+  margin: 0; padding: 0;
+  width: var(--width); max-width: none; max-height: none;
+  background: transparent; border: none; color: var(--ink);
+  font-size: clamp(14px, 2.4vmin, 18px); font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 5px #050914a8;
+}
+.ad-duration-sheet::backdrop { background: #03091745; }
+.ad-focus[data-scene=orbit] .ad-duration-sheet { --width: clamp(242px, .605 * var(--orbit-size), 420px); }
+.ad-focus[data-scene=orbit] .ad-duration-sheet::backdrop { background: #03091717; }
+.ad-duration-face {
+  display: flex; flex-direction: column; align-items: center;
+  gap: var(--gap); padding: 5px 0;
+}
+.ad-duration-end { font-size: .92em; letter-spacing: .055em; color: var(--accent); }
+.ad-duration-end time { margin-inline: .15em; color: var(--ink); }
+.ad-minute-steps {
+  display: flex; align-items: center; justify-content: space-between;
+  width: min(100%, 330px);
+}
+.ad-minute-steps button { width: 48px; color: var(--accent); }
+.ad-minute-steps button:disabled { opacity: .3; }
+.ad-minute-steps > span { display: flex; align-items: flex-end; gap: 8px; }
+.ad-minute-steps :is(.ad-star-type, .ad-pixel-type) {
+  width: auto; height: min(9vmin, .17 * var(--width), 68px);
+}
+.ad-minute-steps small { font-size: .88em; letter-spacing: .06em; }
+.ad-focus-rail {
+  position: relative; width: calc(100% - 40px); height: 48px; cursor: ew-resize;
+  touch-action: none; font-size: clamp(11px, 2vmin, 15px);
+}
+.ad-focus-rail > svg { width: 100%; height: 24px; stroke: currentColor; opacity: .6; }
+.ad-focus-rail path:nth-child(even) { opacity: .55; }
+.ad-focus-rail > span {
+  position: absolute; top: 25px; translate: -50%; opacity: .78;
+}
+.ad-focus-rail > span[data-selected=true] { color: var(--accent); opacity: 1; font-weight: 600; }
+.ad-focus-rail i {
+  position: absolute; top: 2px; translate: -50%; width: 2px; height: 19px;
+  background: var(--accent); box-shadow: 0 0 8px var(--accent);
+}
+.ad-focus-rail i::before {
+  content: ''; position: absolute; inset: -1px auto auto 50%; translate: -50%;
+  rotate: 45deg; width: 5px; height: 5px; background: inherit;
+}
+.ad-duration-actions { display: flex; align-items: center; }
+.ad-duration-actions button { padding-inline: 18px; text-shadow: inherit; }
+.ad-duration-actions button:last-child { color: var(--accent); letter-spacing: .05em; }
+.ad-duration-actions::before { content: ''; width: 1px; height: 13px; background: currentColor; opacity: .38; }
+.ad-duration-actions button:first-child { order: -1; opacity: .85; }
+@media (max-width: 539px) and (orientation: portrait) {
+  .ad-focus[data-scene=sea] .ad-duration-sheet { top: max(112px, 25% - 15px); }
+  .ad-focus[data-scene=eclipse] .ad-duration-sheet { top: max(112px, 21%); }
+}
+@media (max-height: 430px) and (orientation: landscape) {
+  .ad-duration-sheet { --gap: 3px; top: max(34%, 112px); }
+  .ad-focus[data-tuning] .ad-instrument { opacity: .19; transition-duration: .14s; }
+  .ad-focus .ad-duration-sheet::backdrop { background: #03091775; }
+  .ad-focus[data-scene=orbit] .ad-duration-sheet::backdrop { background: #03091765; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ad-duration-sheet[open] .ad-duration-face { animation: ad-scene-blend .16s ease-out; }
+}
+.ad-focus-track {
+  position: absolute; top: calc(100% + 8px); width: 84%; height: 1px; background: #ffffff36;
+}
+.ad-focus-track i { display: block; height: 100%; background: var(--accent); transform-origin: left; }
+.ad-focus .ad-focus-return {
+  position: absolute; bottom: max(68px, 11dvh); left: 50%; translate: -50%;
+  width: max-content; max-width: min(86vw, 352px); padding-inline: 10px;
+  font-size: clamp(14px, 1.48vw, 17px); letter-spacing: .035em; z-index: 2;
+  color: var(--ink); text-shadow: 0 1px 5px #000; touch-action: manipulation;
+}
+.ad-focus-return .ad-focus-state { flex: none; letter-spacing: 0; font-size: .9em; margin: 0; }
+.ad-focus-return .ad-focus-state::before { padding-right: 7px; }
+.ad-focus-return svg { color: var(--accent); }
+
+.ad-focus-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  position: absolute;
+  left: 50%;
+  bottom: max(64px, 12dvh);
+  translate: -50%;
+  z-index: 2;
+  font-size: 14px;
+  width: max-content;
+}
+.ad-focus-actions button { padding: 0 12px; }
+.ad-focus-actions .ad-focus-primary { color: var(--accent); min-width: 94px; font-weight: 500; }
+.ad-focus-face .ad-focus-actions, .ad-focus-setting {
+  position: absolute; top: calc(100% + clamp(10px, 2.5vmin, 24px)); bottom: auto;
+  width: max-content; gap: 0; color: var(--ink); font-size: clamp(14px, 2.3vmin, 18px);
+}
+.ad-focus-setting { line-height: 44px; color: var(--accent); letter-spacing: .06em; }
+.ad-focus-face .ad-focus-actions button { text-shadow: inherit; padding: 0 9px; }
+.ad-focus-face .ad-focus-primary { min-width: 82px; letter-spacing: .12em; }
+.ad-focus-face .ad-focus-primary:only-child::before, .ad-focus-face .ad-focus-primary:only-child::after {
+  content: ''; width: clamp(20px, .14 * var(--available), 60px); height: 1px; margin-inline: 6px;
+  background: linear-gradient(90deg, transparent, currentColor); opacity: .6;
+}
+.ad-focus-face .ad-focus-primary:only-child::after { scale: -1 1; }
+.ad-focus > .ad-focus-actions {
+  padding-inline: 5px; text-shadow: 0 1px 5px #020612; gap: 2px;
+  font-size: clamp(14px, 1.55vw, 17px);
+}
+.ad-focus > .ad-focus-actions::before {
+  content: ''; position: absolute; inset: -18px -32px; z-index: -1; pointer-events: none;
+  background: radial-gradient(ellipse, #050b17a1, #050b176b 46%, transparent 73%);
+}
+.ad-focus > .ad-focus-actions button { position: relative; text-shadow: inherit; }
+.ad-focus > .ad-focus-actions button + button::before {
+  content: ''; position: absolute; left: -1px; height: 12px; width: 1px; background: currentColor; opacity: .27;
+}
+/* Keep pause and +5 under the same fingers as the middle actions change. */
+.ad-focus-face .ad-focus-actions[data-timing] {
+  display: grid; grid-template-columns: 1fr auto 1fr;
+  width: min(94vw, clamp(268px, var(--available), 348px));
+}
+.ad-focus-face .ad-focus-actions[data-timing] button { padding-inline: 0; }
+.ad-focus-options { display: flex; align-items: center; justify-content: flex-end; }
+.ad-focus-options, .ad-focus-stop { font-size: .88em; opacity: .88; }
+.ad-focus-actions .ad-focus-extend { width: 48px; gap: 2px; }
+.ad-focus-actions .ad-focus-extend:disabled { opacity: .46; cursor: default; }
+.ad-focus-actions .ad-focus-stop { justify-self: start; gap: 4px; min-width: 48px; }
+.ad-focus-actions .ad-focus-reset { width: 44px; }
+.ad-focus-actions .ad-focus-discard { color: #ffbfb7; width: 98px; }
+.ad-focus-face .ad-focus-actions:has(.ad-focus-discard) { display: flex; gap: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .ad-focus-face .ad-focus-actions { animation: ad-controls-reveal .22s ease-out; }
+  .ad-focus-track i { transition: transform .4s linear; }
+}
+@keyframes ad-controls-reveal { from { opacity: .3; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+/* Keep the last choice with the next task, even with a long label. */
+.ad-focus[data-state=finished] > .ad-focus-actions {
+  max-width: calc(100vw - 16px);
+}
+.ad-focus[data-state=finished] > .ad-focus-actions button {
+  padding-inline: clamp(7px, 1.7vw, 22px);
+}
+.ad-focus-actions .ad-focus-next {
+  max-width: min(60vw, 340px);
+}
+.ad-focus-next .ad-focus-state { margin: 0; color: inherit; opacity: .85; }
+.ad-focus-next .ad-focus-state::before { padding-right: 7px; }
+.ad-focus[data-state=finished] > .ad-focus-actions .ad-focus-primary {
+  background: #0a1221b3;
+  box-shadow: inset 0 0 0 1px #ffe9c442;
+  margin-inline-start: 6px;
+  border-radius: 22px;
+}
+.ad-focus[data-scene=eclipse][data-state=finished] > .ad-focus-actions .ad-focus-primary {
+  border-radius: 6px;
+  border-bottom: 2px solid #ffdd9678;
+}
+.ad-focus[data-state=finished] > .ad-focus-actions .ad-focus-primary::before { display: none; }
+.ad-focus[data-scene=eclipse][data-kind=break] {
+  --ink: #fff1e4;
+  --accent: #ffca9f;
+}
+@media (max-width: 349px) and (orientation: portrait) {
+  .ad-focus[data-state=finished] > .ad-focus-actions button { gap: 4px; }
+  .ad-focus[data-state=finished] > .ad-focus-actions button:first-child svg { display: none; }
+}
+@media (hover: hover) {
+  .ad-focus button:hover { background: #ffffff14; }
+  .ad-focus .ad-focus-adjust:hover { background: transparent; }
+}
+@media (max-width: 909px) {
+  .ad-focus-header { top: 66px; inset-inline: 14px; }
+  .ad-focus-log { max-width: 44vw; }
+}
+@media (orientation: portrait) {
+  .ad-focus { --face-y: 31%; --rail: min(53vw, 36dvh, 480px); }
+  .ad-focus[data-scene=sea] { --face-y: 30%; --rail: 47vw; }
+  .ad-focus[data-scene=eclipse] { --face-x: 50%; --face-y: 23.5%; --rail: min(45vw, 31dvh); }
+  .ad-focus-actions { bottom: max(66px, 9dvh); }
+}
+@media (max-width: 539px) and (orientation: portrait) {
+  .ad-focus { --rail: 63vw; }
+  .ad-focus[data-scene=sea] { --rail: 52vw; }
+  .ad-focus[data-scene=eclipse] { --rail: 53vw; }
+  .ad-focus-header { inset-inline: 10px; font-size: 12px; }
+  .ad-focus-log { max-width: calc(100vw - 104px); }
+  .ad-focus > .ad-focus-actions { font-size: 13px; }
+  .ad-focus-actions button { padding-inline: 10px; }
+  .ad-focus-actions .ad-focus-primary { min-width: 84px; }
+}
+@media (max-height: 430px) and (orientation: landscape) {
+  .ad-focus { --face-y: 36%; }
+  .ad-focus-header { top: 4px; inset-inline: 10px; font-size: 12px; }
+  .ad-focus-log { max-width: max(110px, 50vw - 234px); }
+  .ad-focus-actions { bottom: 59px; }
+  .ad-focus[data-scene="eclipse"] { --face-y: 34%; --rail: min(29vw, 48dvh); }
+  .ad-focus-label { margin: 0; }
+  .ad-focus-return .ad-focus-state::before { padding-right: 4px; }
+  .ad-focus .ad-focus-return { padding: 0; gap: 4px; font-size: 12px; }
+  .ad-focus-title { font-size: 12px; bottom: 100%; }
+  .ad-focus-face .ad-focus-actions { top: calc(100% + 5px); }
+}
+/* Keep one clear row for the log, song and scene when the header has
+   moved below the island, or when the landscape timer sits high. */
+@media (max-width: 909px), (orientation: landscape) and (max-height: 590px) {
+  .ad-focus-log { display: flex; align-items: center; }
+  .ad-focus-log > button:first-child { min-width: 0; }
+  .ad-focus-header { align-items: center; }
+}
+@media (min-width: 540px) and (max-width: 909px) and (orientation: portrait) {
+  .ad-focus-header { inset-inline: 22px; }
+  .ad-focus-log { display: contents; }
+  .ad-focus-log > :first-child { max-width: 28vw; color: #d4dce7; }
+  .ad-focus-log .ad-song-row {
+    position: absolute; left: 50%; translate: -50% 0;
+    max-width: 34vw; pointer-events: auto;
+  }
+  .ad-focus-log .ad-focus-song { min-width: 0; justify-content: flex-start; }
+}
+@media (max-width: 539px) and (orientation: portrait), (orientation: landscape) and (max-width: 909px), (orientation: landscape) and (max-height: 590px) {
+  .ad-focus-log .ad-focus-song { flex: none; width: 44px; }
+  .ad-focus-song .ad-song-copy { display: none; }
+  .ad-focus-log .ad-song-row { flex: none; gap: 0; }
+}
+@media (orientation: landscape) and (max-width: 909px), (orientation: landscape) and (max-height: 590px) {
+  .ad-focus-header { top: max(6px,env(safe-area-inset-top)); inset-inline: 10px; }
+  .ad-focus-log { max-width: max(92px, 50vw - 198px); }
+}
+@media (max-width: 909px) and (orientation: landscape) {
+  .ad-focus-log .ad-log-full { display: none; }
+  .ad-focus-log .ad-log-short { display: inline; }
+  .ad-focus-log > button:first-child { gap: 2px; }
+}
+@media (min-width: 680px) and (max-width: 909px) and (orientation: landscape) {
+  /* A waiting alert is wider than a working one. Reserve the two touch
+     targets even during the capsule's width animation on rotation. */
+  main[data-view=focus] .ad-island-capsule { max-width: calc(100vw - 326px); }
+  .ad-focus-log > :first-child { max-width: 56px; }
+}
+@media (max-width: 679px) and (orientation: landscape) {
+  .ad-focus-log .ad-song-toggle { display: none; }
+}
+@media (max-width: 909px) and (orientation: portrait) {
+  /* The header sits below the island. Leave it clear even while a split
+     window passes through a nearly square shape. */
+  .ad-focus:is([data-scene=eclipse], [data-scene=sea]) .ad-focus-face {
+    top: max(var(--face-y), 177px + .15 * var(--available));
+  }
+}
+@media (max-width: 539px) and (max-height: 780px) and (orientation: portrait) {
+  .ad-focus[data-scene=sea] {
+    --face-y: 34%;
+  }
+}
+@media (max-height: 550px) and (orientation: landscape) {
+  .ad-focus { --time-clearance: calc(118px + .15 * var(--available)); }
+  .ad-focus[data-scene=sea] {
+    --face-y: max(35%, var(--time-clearance));
+  }
+  .ad-focus[data-scene=eclipse] { --face-y: max(34%, var(--time-clearance)); }
+  :is(.ad-focus, .ad-focus-art)[data-scene=orbit] { --face-y: max(40%, var(--time-clearance)); }
+}
+@media (max-height: 430px) and (orientation: landscape) {
+  .ad-focus { --time-clearance: calc(106px + .15 * var(--available)); }
+  .ad-focus[data-scene=eclipse] .ad-focus-face .ad-focus-actions {
+    margin-top: 0;
+    text-shadow: 0 1px 3px #05091a, 0 1px 10px #070914;
+  }
+  .ad-focus[data-scene=eclipse] .ad-focus-face .ad-focus-actions button:only-child { padding-inline: 13px; }
+}
+@media (orientation: landscape) and (max-width: 610px) {
+  .ad-focus[data-scene=eclipse] { --face-x: max(23%, 137px); }
+}
+@media (orientation: portrait) and (max-width: 539px) {
+  .ad-focus[data-scene=sea] .ad-focus-face .ad-focus-actions[data-timing] {
+    left: calc(50% - max(0px, 141px - 35vw));
+  }
+}
+@media (orientation: portrait) and (max-width: 370px),
+       (orientation: portrait) and (max-height: 610px) {
+  .ad-focus[data-scene=orbit] .ad-focus-face .ad-focus-actions[data-timing] {
+    display: flex;
+    top: calc(100% + 4px);
+    font-size: 14px;
+  }
+  .ad-focus[data-scene=orbit] .ad-focus-face .ad-focus-primary { min-width: 64px; }
+  .ad-focus[data-scene=orbit] .ad-focus-actions:has(.ad-focus-reset) .ad-focus-stop svg { display: none; }
+  .ad-focus[data-scene=orbit] .ad-focus-title { bottom: 100%; }
+}
+/* The low arc crosses a full row on small rings. Keep the primary
+   control centred, put the other actions just beyond the rim. */
+@media (orientation: landscape) and (max-height: 540px) and (min-width: 540px) {
+  .ad-focus[data-scene=orbit] .ad-focus-options,
+  .ad-focus[data-scene=orbit] .ad-focus-stop {
+    position: absolute; bottom: 50%;
+    translate: 0 50%; text-shadow: 0 1px 4px #05091a;
+  }
+  .ad-focus[data-scene=orbit] .ad-focus-options { right: calc(50% + min(.49 * var(--orbit-size), 50vw - 96px)); }
+  .ad-focus[data-scene=orbit] .ad-focus-stop { left: calc(50% + min(.49 * var(--orbit-size), 50vw - 96px)); }
+  .ad-focus[data-scene=orbit] .ad-focus-actions[data-timing] { display: flex; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ad-focus button, .ad-focus .ad-focus-return, .ad-view-layer .ad-focus .ad-focus-fade { transition: none; }
+  .ad-focus button:active { transform: none; }
+}

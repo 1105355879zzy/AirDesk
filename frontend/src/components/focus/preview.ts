@@ -1,9 +1,9 @@
 /**
  * URL-driven preview harness for the Focus page.
  *
- *   ?focusPreview=sea|eclipse    pick the scene (aliases: a/1 → sea, b/2 → eclipse;
+ *   ?focusPreview=orbit|sea|eclipse    pick the scene (aliases: a/1 → sea, b/2 → eclipse;
  *                                also deep-links to the Focus page;
- *                                any other value, e.g. `1`, keeps the stored scene)
+ *                                any other value keeps the stored scene)
  *   &focusState=idle|running|paused|finished
  *   &focusProgress=0..1          countdown progress (stopwatch: fraction of an hour)
  *   &focusHours=2.5              stopwatch elapsed hours (overrides focusProgress)
@@ -17,6 +17,7 @@
  * Without `focusState`, the real pomodoro is used untouched.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { labelKind, workPresetFor, type PomodoroKind, type WorkPreset } from '../../hooks/focusJournal';
 import type {
   FocusSessionRecord,
   PomodoroMode,
@@ -40,6 +41,7 @@ export interface FocusPreviewParams {
 
 const STATES: PomodoroStatus[] = ['idle', 'running', 'paused', 'finished'];
 const SCENE_ALIASES: Record<string, FocusSceneId> = {
+  orbit: 'orbit',
   sea: 'sea',
   a: 'sea',
   '1': 'sea',
@@ -93,11 +95,10 @@ function fakeSessions(n: number, label: string): FocusSessionRecord[] {
   }));
 }
 
-interface MockState {
+interface MockState extends WorkPreset {
   status: PomodoroStatus;
-  mode: PomodoroMode;
-  label: string;
-  totalMs: number;
+  kind: PomodoroKind;
+  returnTo?: WorkPreset;
   elapsedMs: number;
   sessions: FocusSessionRecord[];
 }
@@ -120,7 +121,7 @@ export function usePreviewPomodoro(real: UsePomodoroResult): UsePomodoroResult {
           : mode === 'stopwatch'
             ? Math.round((P?.hours ?? P?.progress ?? 0.4) * 3_600_000)
             : Math.round((P?.progress ?? 0.4) * totalMs);
-    return { status, mode, label, totalMs, elapsedMs, sessions: fakeSessions(P?.sessions ?? 3, label) };
+    return { status, mode, label, kind: labelKind(label), totalMs, elapsedMs, sessions: fakeSessions(P?.sessions ?? 3, label) };
   });
   const last = useRef(0);
   const frozen = Boolean(params?.freeze);
@@ -136,7 +137,8 @@ export function usePreviewPomodoro(real: UsePomodoroResult): UsePomodoroResult {
         if (m.status !== 'running') return m;
         const el = m.elapsedMs + d;
         if (m.mode === 'countdown' && el >= m.totalMs) {
-          return { ...m, status: 'finished', elapsedMs: m.totalMs, sessions: [...m.sessions, ...fakeSessions(1, m.label)] };
+          return { ...m, status: 'finished', elapsedMs: m.totalMs,
+            sessions: m.kind === 'work' ? [...m.sessions, ...fakeSessions(1, m.label)] : m.sessions };
         }
         return { ...m, elapsedMs: el };
       });
@@ -147,37 +149,44 @@ export function usePreviewPomodoro(real: UsePomodoroResult): UsePomodoroResult {
   if (!active) return real;
 
   const remainingMs = mock.mode === 'countdown' ? Math.max(0, mock.totalMs - mock.elapsedMs) : 0;
-  const toIdle = () => setMock((m) => ({ ...m, status: 'idle', elapsedMs: 0 }));
+  const idle = (m: MockState): MockState => ({
+    ...workPresetFor(m), status: 'idle', kind: 'work', elapsedMs: 0, sessions: m.sessions,
+  });
+  const toIdle = () => setMock(idle);
+  const begin = (mode: PomodoroMode, totalMs: number, label = mock.label, kind = labelKind(label)) =>
+    setMock(m => ({ ...m, mode, totalMs, label, kind, status: 'running', elapsedMs: 0,
+      returnTo: kind === 'break' ? workPresetFor(m) : undefined }));
   return {
     status: mock.status,
+    breakMinutes: real.breakMinutes,
+    setBreakMinutes: real.setBreakMinutes,
     mode: mock.mode,
+    kind: mock.kind,
+    returnTo: mock.returnTo,
     label: mock.label,
     totalMs: mock.totalMs,
     remainingMs,
     elapsedMs: mock.elapsedMs,
     needsAttention: mock.status === 'finished',
     todaySessions: mock.sessions,
-    start: (minutes, label) =>
-      setMock((m) => ({
-        ...m,
-        status: 'running',
-        mode: 'countdown',
-        label: label || m.label,
-        totalMs: Math.round(Math.max(1 / 6, Math.min(180, minutes)) * 60_000),
-        elapsedMs: 0,
-      })),
-    startStopwatch: (label) => setMock((m) => ({ ...m, status: 'running', mode: 'stopwatch', label: label || m.label, elapsedMs: 0 })),
-    setLabel: (label) => setMock((m) => ({ ...m, label: label.trim().slice(0, 16) || m.label })),
+    start: (minutes, label, kind) => begin('countdown', Math.round(Math.max(1 / 6, Math.min(180, minutes)) * 60_000), label, kind),
+    startStopwatch: (label, kind) => begin('stopwatch', workPresetFor(mock).totalMs, label, kind),
+    resumeWork: () => setMock(m => m.kind === 'work' && (m.status === 'running' || m.status === 'paused')
+      ? m : { ...idle(m), status: 'running' }),
+    setMode: mode => setMock(m => ({ ...m, mode })),
+    setLabel: label => setMock(m => {
+      const kind = m.status === 'idle' ? labelKind(label) : m.kind;
+      return { ...m, kind, label: label.trim().slice(0, 16) || m.label, returnTo: kind === 'break' ? workPresetFor(m) : undefined };
+    }),
     setPresetMinutes: (minutes) =>
       setMock((m) => (m.status === 'idle' ? { ...m, mode: 'countdown', totalMs: Math.max(1, Math.min(180, Math.round(minutes))) * 60_000 } : m)),
+    extend: () => setMock((m) => ({ ...m, totalMs: Math.min(m.totalMs + 300_000, 180 * 60_000) })),
     togglePause: () =>
       setMock((m) => (m.status === 'running' ? { ...m, status: 'paused' } : m.status === 'paused' ? { ...m, status: 'running' } : m)),
     finishSession: () =>
       setMock((m) => ({
-        ...m,
-        status: 'idle',
-        elapsedMs: 0,
-        sessions: m.elapsedMs >= 60_000 ? [...m.sessions, ...fakeSessions(1, m.label)] : m.sessions,
+        ...idle(m),
+        sessions: m.kind === 'work' && m.elapsedMs >= 60_000 ? [...m.sessions, ...fakeSessions(1, m.label)] : m.sessions,
       })),
     reset: toIdle,
     dismiss: toIdle,

@@ -1,0 +1,138 @@
+.ad-sleeve {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  --paper: color-mix(in srgb, var(--scene-light) 14%, #faf8f5);
+  color: var(--paper);
+}
+.ad-sleeve-paper {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url('../assets/looks/fiber.webp'),
+    radial-gradient(ellipse at 23% 39%, color-mix(in srgb, var(--scene-light) 12%, transparent), transparent 75%), #080c12;
+}
+.ad-sleeve > [role=dialog] {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: center;
+  gap: 6vw;
+  width: 100%;
+  height: 100%;
+  padding: max(66px, 9dvh) 7vw max(42px, 9dvh);
+}
+.ad-sleeve-back {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  z-index: 1;
+  top: max(10px, env(safe-area-inset-top));
+  left: 12px;
+  gap: 5px;
+  height: 44px;
+  padding-inline: 11px 16px;
+  border-radius: 24px;
+  font-size: 14px;
+}
+.ad-sleeve-art {
+  container-type: size;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  min-height: 0;
+  min-width: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.ad-sleeve-print {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: min(100cqw, 100cqh * var(--aspect));
+  aspect-ratio: var(--aspect);
+  overflow: hidden;
+  border-radius: 4px;
+  box-shadow: 0 14px 44px -20px #000b;
+}
+.ad-sleeve-print :is(img, canvas, .ad-etching-still) {
+  position: absolute;
+  width: 100%; height: 100%; object-fit: contain;
+}
+.ad-sleeve-print > span:last-child {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #fff;
+  filter: drop-shadow(0 1px 3px #000c);
+}
+.ad-sleeve-caption {
+  max-height: 100%;
+  padding: 4px 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.ad-sleeve-caption h2 {
+  font-size: clamp(26px, 4.1vw, 64px);
+  font-weight: 450;
+  line-height: 1.24;
+  letter-spacing: .015em;
+}
+.ad-sleeve-caption p {
+  margin-top: .68em;
+  font-size: clamp(16px, 2.15vw, 32px);
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--scene-light) 50%, #fff);
+}
+.ad-sleeve-credit {
+  margin-top: clamp(20px, 5dvh, 72px);
+  padding-top: 14px;
+  border-top: 1px solid #dae7ff2b;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  font-size: clamp(14px, 1.65vw, 21px);
+  color: #cad4df;
+  line-height: 1.45;
+}
+.ad-sleeve-credit time { flex: none; font-variant-numeric: tabular-nums; }
+.ad-sleeve-credit span + time { margin-left: auto; }
+.ad-sleeve[inert] { pointer-events: none; }
+.ad-sleeve[inert] .ad-sleeve-print { opacity: 0; }
+.ad-sleeve[inert] :is(.ad-sleeve-back, .ad-sleeve-caption, .ad-sleeve-print > span:last-child) { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .ad-sleeve :is(.ad-sleeve-back, .ad-sleeve-caption, .ad-sleeve-print > span:last-child) {
+    transition: opacity 90ms;
+  }
+  .ad-sleeve:not([inert]) :is(.ad-sleeve-back, .ad-sleeve-caption, .ad-sleeve-print > span:last-child) {
+    animation: ad-sleeve-copy 180ms 70ms backwards ease-out;
+  }
+}
+@keyframes ad-sleeve-copy { from { opacity: 0; } }
+@media (orientation: portrait) {
+  .ad-sleeve > [role=dialog] {
+    grid-template: minmax(0, 1.8fr) minmax(0, 1fr) / minmax(0, min(82vw, 53dvh));
+    justify-content: center;
+    gap: 4dvh;
+    padding: max(68px, 7dvh) 9vw 5dvh;
+  }
+  .ad-sleeve-art { align-items: end; }
+  .ad-sleeve-caption { align-self: start; padding-inline: 0; }
+  .ad-sleeve-caption h2 { font-size: clamp(22px, 6.8vw, 58px); }
+  .ad-sleeve-caption p { font-size: clamp(16px, 3.65vw, 30px); }
+  .ad-sleeve-credit { margin-top: 3dvh; padding-top: 1.5dvh; }
+}
+.ad-sleeve[data-expanded=true] > [role=dialog] { display: block; padding: 0; }
+.ad-sleeve[data-expanded=true] .ad-sleeve-art { align-items: center; }
+.ad-sleeve[data-expanded=true] .ad-sleeve-print { border-radius: 0; box-shadow: none; }
+.ad-sleeve[data-expanded=true] .ad-sleeve-back { background: #070a0fb3; }
+.ad-sleeve button:active { opacity: .86; }

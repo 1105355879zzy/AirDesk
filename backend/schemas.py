@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def _to_camel(s: str) -> str:
@@ -90,6 +90,7 @@ class MediaState(CamelModel):
     position_ms: int = 0
     duration_ms: int = 0
     position_updated_at: int = 0
+    seek_key: str | None = None
     lyrics: list[LyricLine] = Field(default_factory=list)
     lyrics_status: LyricsStatus = "none"
     volume: int = 60
@@ -127,24 +128,44 @@ class WeatherState(CamelModel):
     updated_at: int = 0
 
 
+class TabletBattery(CamelModel):
+    percent: int = Field(ge=0, le=100)
+    status: Literal['unknown', 'charging', 'discharging', 'not_charging', 'full']
+    powered: bool | None = None
+    temperature_c: float | None = None
+    trend_minutes: int = 0
+    start_percent: int | None = None
+    level_history: list[tuple[int, int]] = Field(default_factory=list)
+
+
 class TabletEcoOptions(CamelModel):
     wifi: bool = True
     bluetooth: bool = True
-    refresh_60hz: bool = True
+    refresh_60hz: bool = False
     dnd: bool = True
     background_sync: bool = True
+
+
+DemoPreset = Literal['idle', 'music', 'ai_working', 'ai_waiting', 'ai_done']
 
 
 class ConnectionMeta(CamelModel):
     server_time_ms: int
     usb_connected: bool = False
+    usb_selection_required: bool = False
     device_model: Optional[str] = None
     port: int = 18720
     demo_mode: bool = False
+    demo_preset: DemoPreset | None = None
     tablet_eco_mode: bool = False
     tablet_eco_applied: bool = False
+    tablet_eco_status: Literal[
+        'off', 'waiting', 'applying', 'enabled', 'partial', 'failed',
+        'restore_pending', 'restoring', 'restore_failed', 'restored',
+    ] = 'off'
     tablet_eco_options: TabletEcoOptions = Field(default_factory=TabletEcoOptions)
     tablet_eco_summary: list[str] = Field(default_factory=list)
+    tablet_battery: TabletBattery | None = None
     build_id: str = ""
 
 
@@ -159,6 +180,17 @@ class DailyTopTrack(CamelModel):
     count: int = 1
 
 
+class FocusDay(CamelModel):
+    minutes: int
+    sessions: int
+
+
+class ActivityDay(CamelModel):
+    songs_played: int
+    listening_minutes: int
+    ai_completed: int
+
+
 class DailySummary(CamelModel):
     date: str
     songs_played: int = 0
@@ -169,6 +201,9 @@ class DailySummary(CamelModel):
     focus_minutes: int = 0
     focus_sessions: int = 0
     focus_by_label: dict[str, int] = Field(default_factory=dict)
+    # Prior six local dates with activity. No historical labels or session IDs.
+    focus_history: dict[str, FocusDay] = Field(default_factory=dict)
+    activity_history: dict[str, ActivityDay] = Field(default_factory=dict)
 
 
 class AirDeskSnapshot(CamelModel):
@@ -185,6 +220,7 @@ class AirDeskCommand(CamelModel):
         "media_play_pause",
         "media_next",
         "media_prev",
+        "media_seek",
         "media_volume",
         "media_mute_toggle",
         "media_like_toggle",
@@ -197,16 +233,34 @@ class AirDeskCommand(CamelModel):
         "pomodoro_completed",
     ]
     volume: Optional[int] = None
+    position_ms: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    seek_key: str | None = Field(default=None, min_length=1, max_length=64)
     minutes: Optional[int] = Field(default=None, ge=1, le=240)
+    session_id: str | None = Field(default=None, min_length=1, max_length=96)
+    duration_ms: int | None = Field(default=None, gt=0, le=2**53 - 1)
+    ended_at: int | None = Field(default=None, gt=0, le=2**53 - 1)
     label: Optional[str] = Field(default=None, max_length=24)
     source: Optional[str] = None
     device_id: str | None = None
     task_id: Optional[str] = None
+    alert_seq: int | None = Field(default=None, ge=0)
     enabled: Optional[bool] = None
     eco_options: Optional[TabletEcoOptions] = None
-    preset: Optional[
-        Literal["idle", "music", "ai_working", "ai_waiting", "ai_done"]
-    ] = None
+    preset: DemoPreset | None = None
+
+    @model_validator(mode='after')
+    def validate_focus_record(self):
+        if self.type == 'pomodoro_completed':
+            fields = (self.session_id, self.duration_ms, self.ended_at)
+            if any(v is not None for v in fields) and None in fields:
+                raise ValueError('sessionId, durationMs and endedAt must be supplied together')
+        return self
+
+    @model_validator(mode='after')
+    def validate_seek(self):
+        if self.type == 'media_seek' and (self.position_ms is None or not self.seek_key):
+            raise ValueError('positionMs and seekKey are required for media_seek')
+        return self
 
 
 class AiEventInput(CamelModel):

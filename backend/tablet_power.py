@@ -70,8 +70,9 @@ class TabletPowerManager:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
 
-    def has_backup(self, serial: str) -> bool:
-        return serial in self._load()
+    def has_backup(self, serial: str | None = None) -> bool:
+        backups = self._load()
+        return serial in backups if serial is not None else bool(backups)
 
     def _shell(self, executable: Path, serial: str) -> AdbRunner:
         async def shell(*args: str) -> str | None:
@@ -98,11 +99,13 @@ class TabletPowerManager:
         return (current or '').strip() in (RADIO_ON[key] if enable else ('0',))
 
     async def apply_eco(self, executable: Path, serial: str,
-                        options: TabletEcoOptions | None = None) -> tuple[bool, list[str]]:
+                        options: TabletEcoOptions | None = None, *,
+                        already_applied: tuple[str, ...] = ()) -> tuple[bool, list[str]]:
         async with self._lock:
-            return await self._apply_eco(executable, serial, options or TabletEcoOptions())
+            return await self._apply_eco(executable, serial, options or TabletEcoOptions(), already_applied)
 
-    async def _apply_eco(self, executable: Path, serial: str, opts: TabletEcoOptions) -> tuple[bool, list[str]]:
+    async def _apply_eco(self, executable: Path, serial: str, opts: TabletEcoOptions,
+                         already_applied: tuple[str, ...]) -> tuple[bool, list[str]]:
         shell = self._shell(executable, serial)
 
         async def change(*args: str) -> str | None:
@@ -116,30 +119,49 @@ class TabletPowerManager:
             return await self._restore(shell, backups, serial), []
 
         if serial not in backups:
+            already_applied = ()
             originals = {}
-            refresh_rates = {}
-            for ns, key in [('global', key) for key in GLOBAL_KEYS] + [key.split(':') for key in REFRESH_KEYS]:
-                value = await shell('settings', 'get', ns, key)
+            for key in GLOBAL_KEYS:
+                value = await shell('settings', 'get', 'global', key)
                 if value is None:
                     # An ADB failure is not the same as Android's unset value.
                     return False, []
                 value = value.strip()
-                if ns == 'global':
-                    originals[key] = None if value in ('', 'null') else value
-                else:
-                    refresh_rates[f'{ns}:{key}'] = None if value in ('', 'null') else value
-            backups[serial] = {**originals, 'refresh_rates': refresh_rates, 'touched_refresh_keys': [],
+                originals[key] = None if value in ('', 'null') else value
+            backups[serial] = {**originals, 'refresh_rates': {}, 'touched_refresh_keys': [],
                                'applied_summary': []}
-            self._save(backups)
 
         backup = backups[serial]
-        restored = await self._restore_items(shell, backups, serial, disabled, refresh=not opts.refresh_60hz)
+        # A user can change the system refresh policy between two manual caps.
+        # Never replace originals for an interrupted write or partial restore.
+        if opts.refresh_60hz and not (backup.get('touched_refresh_keys') or backup.get('pending_refresh_keys')):
+            rates = {}
+            for name in REFRESH_KEYS:
+                value = await shell('settings', 'get', *name.split(':'))
+                if value is None:
+                    return False, list(already_applied)
+                value = value.strip()
+                rates[name] = None if value in ('', 'null') else value
+            backup['refresh_rates'] = rates
+        self._save(backups)
+        complete = await self._restore_items(shell, backups, serial, disabled, refresh=not opts.refresh_60hz)
         active = backup['applied_summary']
         pending_globals = set(backup.get('pending_globals', []))
         summary = []
 
         async def apply_global(key: str, mutate: Callable[[], Awaitable[bool]]) -> None:
+            nonlocal complete
             label = GLOBAL_OPTIONS[key][1]
+            if label in already_applied:
+                summary.append(label)
+                return
+            if label in active:
+                # A reconnect or tray restart can leave the previous settings intact.
+                current = await shell('settings', 'get', 'global', key)
+                target = '1' if key == 'zen_mode' else '0'
+                if (current or '').strip() == target:
+                    summary.append(label)
+                    return
             # Successful writes are tracked by applied_summary, preserving the
             # existing backup shape. Journal new writes before issuing ADB.
             journal = label not in active and key not in pending_globals
@@ -152,6 +174,8 @@ class TabletPowerManager:
                 summary.append(label)
                 if label not in active:
                     active.append(label)
+            else:
+                complete = False
             if journal or (ok and key in pending_globals):
                 pending_globals.remove(key)
                 if pending_globals:
@@ -167,12 +191,16 @@ class TabletPowerManager:
         async def pause_sync() -> bool:
             return await change('settings', 'put', 'global', 'auto_sync', '0') is not None
 
-        if opts.background_sync and await change('am', 'kill-all') is not None:
+        # Clear cached processes once per activation, not on every USB reconnect.
+        if opts.background_sync and ('已清理后台缓存' in active or await change('am', 'kill-all') is not None):
             summary.append('已清理后台缓存')
         if opts.dnd:
             await apply_global('zen_mode', apply_dnd)
-        if opts.refresh_60hz and await self._apply_refresh(change, backups, backup):
-            summary.append('刷新率已降至 60Hz')
+        if opts.refresh_60hz:
+            if '刷新率已降至 60Hz' in already_applied or await self._apply_refresh(change, backups, backup):
+                summary.append('刷新率已降至 60Hz')
+            else:
+                complete = False
         for key, on_values in RADIO_ON.items():
             if key not in disabled and backup[key] in on_values:
                 await apply_global(key, lambda: self._toggle_radio(shell, key, False))
@@ -183,7 +211,7 @@ class TabletPowerManager:
         global_labels = {label for _, label in GLOBAL_OPTIONS.values()}
         backup['applied_summary'] = summary + [label for label in active if label in global_labels and label not in summary]
         self._save(backups)
-        return restored and bool(summary), summary
+        return complete, summary
 
     async def _apply_refresh(self, change: AdbRunner, backups: dict[str, dict], backup: dict) -> bool:
         refresh_keys = ['system:peak_refresh_rate', 'system:min_refresh_rate']
@@ -204,7 +232,9 @@ class TabletPowerManager:
                 backup['pending_refresh_keys'] = pending
                 self._save(backups)
             if await change('settings', 'put', ns, key, '60') is not None:
-                refresh_applied = True
+                # Setting a minimum alone does not cap the screen at 60 Hz.
+                if name != 'system:min_refresh_rate':
+                    refresh_applied = True
                 if name not in touched:
                     touched.append(name)
                 if name in pending:

@@ -7,6 +7,7 @@ import math
 import os
 import sqlite3
 import struct
+import threading
 from contextlib import closing
 import sys
 import time
@@ -151,19 +152,37 @@ def upcoming_tracks(song_id: str, limit: int = 2, webdata_dir: Path | None = Non
     return [(track_id, cover) for track_id, _, _, _, _, cover in upcoming_track_metas(song_id, limit, webdata_dir)]
 
 
+_queue_lock = threading.Lock()
+_queue_cache: tuple[tuple, list[tuple[str, str, str, str, int, str]]] | None = None
+
+
 def upcoming_track_metas(
     song_id: str, limit: int = 2, webdata_dir: Path | None = None
 ) -> list[tuple[str, str, str, str, int, str]]:
     """Return IDs, display metadata and cover URLs in playingList order."""
+    global _queue_cache
     if not song_id or limit <= 0:
         return []
-    base = webdata_dir or _cloudmusic_dir() / 'webdata' / 'file'
+    path = (webdata_dir or _cloudmusic_dir() / 'webdata' / 'file') / 'playingList'
     try:
-        items = _json_object((base / 'playingList').read_text(encoding='utf-8-sig')).get('list')
+        # The independent cover and lyrics workers request the same two rows.
+        # Share their read, keeping only this slice, never the full playlist.
+        with _queue_lock:
+            stat = path.stat()
+            key = (path, stat.st_mtime_ns, stat.st_size, song_id, limit)
+            if _queue_cache and _queue_cache[0] == key:
+                return _queue_cache[1].copy()
+            items = _json_object(path.read_text(encoding='utf-8-sig')).get('list')
+            if not isinstance(items, list):
+                return []
+            result = _next_tracks(items, song_id, limit)
+            _queue_cache = (key, result)
+            return result.copy()
     except (OSError, UnicodeError):
         return []
-    if not isinstance(items, list):
-        return []
+
+
+def _next_tracks(items: list, song_id: str, limit: int) -> list[tuple[str, str, str, str, int, str]]:
     for index, item in enumerate(items):
         if isinstance(item, dict) and str(item.get('id', '')) == song_id:
             result = []

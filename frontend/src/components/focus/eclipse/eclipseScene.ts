@@ -12,7 +12,7 @@
  *   3. HD pass at device resolution: drifting soft mist, two-scale bloom of
  *      `emit`, volumetric beam / corona / impact glow sprites, vignette.
  */
-import type { FocusRenderer, SceneCreateOptions, SceneFrame } from '../types';
+import type { FocusRenderer, SceneFrame } from '../types';
 import { clamp, lerp, smoothstep } from '../types';
 import { RONIN_BAND, RONIN_DRONE, RONIN_GLOW, RONIN_H, RONIN_INK, RONIN_ROWS, RONIN_WIND, ringPixels } from './sprites';
 import { PAL, type RGB, TAU, beamSprite, breathe, css, ctx2d, fract, hex, makeCanvas, radialSprite, rng } from './util';
@@ -101,10 +101,9 @@ const PIER_BODY = hex('#16110d');
 const PIER_POST = hex('#0e0b08');
 const PIER_REFL = hex('#261d16');
 
-export function createEclipseScene(canvas: HTMLCanvasElement, opts: SceneCreateOptions): FocusRenderer | null {
+export function createEclipseScene(canvas: HTMLCanvasElement): FocusRenderer | null {
   const main = canvas.getContext('2d', { alpha: false });
   if (!main) return null;
-  const eco = opts.eco;
 
   let world: World | null = null;
   let L: Layout | null = null;
@@ -130,7 +129,7 @@ export function createEclipseScene(canvas: HTMLCanvasElement, opts: SceneCreateO
   const beam = beamSprite(PAL.glow);
 
   const er = rng(555);
-  const embers: Ember[] = Array.from({ length: eco ? 14 : 28 }, () => ({
+  const embers: Ember[] = Array.from({ length: 28 }, () => ({
     life: 2.4 + er() * 2.6,
     phase: er(),
     vx: (er() - 0.5) * (er() < 0.3 ? 16 : 7),
@@ -564,14 +563,14 @@ export function createEclipseScene(canvas: HTMLCanvasElement, opts: SceneCreateO
 
     // drifting mist banks (frozen while paused, thicker in idle / pause)
     {
-      const mistA = (0.07 + 0.05 * f.idle + 0.07 * f.pause) * (eco ? 0.8 : 1);
+      const mistA = 0.07 + 0.05 * f.idle + 0.07 * f.pause;
       const bands: [number, number, number, number][] = [
         [horizon - 58, 30, 1.2, 0.9],
         [horizon - 26, 20, -0.8, 1.1],
         [horizon - 6, 12, 0.5, 0.8],
       ];
       const span = W + 240;
-      for (let b = 0; b < (eco ? 2 : 3); b++) {
+      for (let b = 0; b < bands.length; b++) {
         const [y, hh, speed, k] = bands[b];
         for (let i = 0; i < 6; i++) {
           const base = ((i * 97 + b * 53 + t * speed * 1.6) % span + span) % span - 120;
@@ -595,17 +594,15 @@ export function createEclipseScene(canvas: HTMLCanvasElement, opts: SceneCreateO
       if (hasFilter) bA.filter = 'none';
       main!.globalAlpha = 0.85;
       main!.drawImage(bloomA, 0, 0, bw, bh, ox, oy, bw * 2 * S, bh * 2 * S);
-      if (!eco) {
-        const qw = bloomB.width;
-        const qh = bloomB.height;
-        bB.globalCompositeOperation = 'copy';
-        if (hasFilter) bB.filter = 'blur(3px)';
-        bB.imageSmoothingEnabled = true;
-        bB.drawImage(emit, 0, 0, W / 4, H / 4);
-        if (hasFilter) bB.filter = 'none';
-        main!.globalAlpha = 0.6;
-        main!.drawImage(bloomB, 0, 0, qw, qh, ox, oy, qw * 4 * S, qh * 4 * S);
-      }
+      const qw = bloomB.width;
+      const qh = bloomB.height;
+      bB.globalCompositeOperation = 'copy';
+      if (hasFilter) bB.filter = 'blur(3px)';
+      bB.imageSmoothingEnabled = true;
+      bB.drawImage(emit, 0, 0, W / 4, H / 4);
+      if (hasFilter) bB.filter = 'none';
+      main!.globalAlpha = 0.6;
+      main!.drawImage(bloomB, 0, 0, qw, qh, ox, oy, qw * 4 * S, qh * 4 * S);
     }
 
     // eclipse corona — grows with focus, settles when paused

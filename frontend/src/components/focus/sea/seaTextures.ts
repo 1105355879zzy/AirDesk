@@ -1,5 +1,5 @@
 /**
- * Scene 1 — offline procedural textures (generated once in JS at scene init,
+ * Scene 1 — offline procedural textures (generated once on first use,
  * zero network / zero external assets).
  *
  *   ripple  256² tileable slope map of a small directional wave spectrum
@@ -42,11 +42,20 @@ function finishTexture(data: Uint8Array, n: number, anisotropy: number): DataTex
   return tex;
 }
 
-/** Tileable ripple slope map. R = ∂h/∂x, G = ∂h/∂z, both normalised to ±1. */
+// Only the two immutable texel buffers survive a scene change (512 KiB).
+// Texture handles and filtering still belong to the current WebGL context.
+const N = 256;
+let ripple: Uint8Array | undefined;
+let basalt: Uint8Array | undefined;
+
 export function makeRippleTexture(anisotropy: number): DataTexture {
-  const N = 256;
+  return finishTexture(ripple ??= rippleData(), N, anisotropy);
+}
+
+/** Tileable ripple slope map. R = ∂h/∂x, G = ∂h/∂z, both normalised to ±1. */
+function rippleData() {
   const rnd = mulberry32(0x5ea);
-  const waves: { kx: number; ky: number; amp: number; ph: number }[] = [];
+  const waves: { kx: number; ky: number; ax: number; ay: number; crest: Float64Array }[] = [];
   for (let i = 0; i < 34; i++) {
     const m = 2.5 + Math.pow(rnd(), 1.7) * 21;
     // wind roughly along ±z (towards / away from the viewer), ±63°
@@ -59,22 +68,27 @@ export function makeRippleTexture(anisotropy: number): DataTexture {
       ky = -ky;
     }
     const k = Math.hypot(kx, ky);
-    waves.push({ kx, ky, amp: Math.pow(k, -1.45), ph: rnd() * Math.PI * 2 });
+    const amp = Math.pow(k, -1.45);
+    const offset = rnd() * Math.PI * 2;
+    // Integer wave vectors visit just N phases, even for negative bearings.
+    const crest = new Float64Array(N);
+    for (let j = 0; j < N; j++) {
+      const ph = 2 * Math.PI * j / N + offset;
+      crest[j] = Math.cos(ph) + 0.22 * Math.cos(2 * ph + 0.6);
+    }
+    waves.push({ kx, ky, ax: amp * kx, ay: amp * ky, crest });
   }
   const sx = new Float32Array(N * N);
   const sy = new Float32Array(N * N);
   let maxS = 1e-6;
-  const TAU = Math.PI * 2;
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
       let gx = 0;
       let gy = 0;
       for (const w of waves) {
-        const ph = (TAU * (w.kx * x + w.ky * y)) / N + w.ph;
-        // slightly peaked crests (trochoid-ish): cos + small 2nd harmonic
-        const c = Math.cos(ph) + 0.22 * Math.cos(2 * ph + 0.6);
-        gx += w.amp * w.kx * c;
-        gy += w.amp * w.ky * c;
+        const c = w.crest[(w.kx * x + w.ky * y) & (N - 1)];
+        gx += w.ax * c;
+        gy += w.ay * c;
       }
       const i = y * N + x;
       sx[i] = gx;
@@ -89,13 +103,15 @@ export function makeRippleTexture(anisotropy: number): DataTexture {
     data[i * 4 + 2] = 128;
     data[i * 4 + 3] = 255;
   }
-  return finishTexture(data, N, anisotropy);
+  return data;
 }
 
 /** Tileable value noise on an integer lattice with period `p`. */
-function makeNoise(seed: number) {
+function makeNoise(seed: number, rows: number) {
   const rnd = mulberry32(seed);
-  const table = new Float32Array(512 * 512);
+  // Keep the original random sequence and row stride, but only build
+  // the rows that this layer's maximum vertical period can address.
+  const table = new Float32Array(512 * rows);
   for (let i = 0; i < table.length; i++) table[i] = rnd();
   return (x: number, y: number, px: number, py: number): number => {
     const x0 = Math.floor(x);
@@ -118,10 +134,13 @@ function makeNoise(seed: number) {
 
 /** Tileable basalt micro-texture. */
 export function makeStoneTexture(anisotropy: number): DataTexture {
-  const N = 256;
-  const nA = makeNoise(11);
-  const nB = makeNoise(23);
-  const nC = makeNoise(37);
+  return finishTexture(basalt ??= stoneData(), N, anisotropy);
+}
+
+function stoneData() {
+  const nA = makeNoise(11, 64);
+  const nB = makeNoise(23, 16);
+  const nC = makeNoise(37, 3);
   const rnd = mulberry32(91);
   const h = new Float32Array(N * N);
   const alb = new Float32Array(N * N);
@@ -167,5 +186,5 @@ export function makeStoneTexture(anisotropy: number): DataTexture {
       data[i + 3] = Math.round(255 * Math.max(0, Math.min(1, alb[y * N + x])));
     }
   }
-  return finishTexture(data, N, anisotropy);
+  return data;
 }

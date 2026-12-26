@@ -1,0 +1,376 @@
+[data-vinyl=true] .ad-music-grid {
+  display: grid;
+  grid-template:
+    "art line" 1fr
+    "art time" auto
+    "meta keys" auto / min(40vw, 63dvh, 536px) minmax(0, min(40vw, 562px));
+  gap: 0 min(7vw, 112px);
+  align-content: center;
+  align-items: center;
+}
+[data-vinyl=true] :is(.ad-music-left, .ad-music-cover-row) { display: contents; }
+[data-vinyl=true] .ad-music-cover-wrap {
+  grid-area: art;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  width: 74%;
+  margin-inline: auto;
+  max-width: none;
+  position: relative;
+  isolation: isolate;
+}
+[data-vinyl=true] [data-cover-gesture] { width: 100%; }
+[data-vinyl=true] [data-cover-gesture]::before {
+  content: '';
+  position: absolute;
+  inset: 0 -18%;
+}
+[data-vinyl=true].ad-music-shell {
+  background: url('../assets/looks/fiber.webp'),
+    linear-gradient(106deg, #11162512, #090e1885 80%);
+}
+[data-vinyl=true] .ad-cover-print {
+  border-radius: 5% 14%;
+  box-shadow: 0 16px 40px -20px #0009 !important;
+}
+[data-vinyl=true] :is([data-wind=holding], [data-wind=flight]) .ad-cover-print { box-shadow: none !important; }
+.ad-record {
+  position: absolute; inset: 0; pointer-events: none;
+  color: var(--album-paper);
+}
+/* The print occludes the stream. Keep the interactive star in sleeve coordinates
+   so changing aspect ratio never moves the hit area away from its light. */
+.ad-stream {
+  position: absolute; left: -47.777778%; top: 25%; z-index: -1;
+  width: 195.555556%; aspect-ratio: 704 / 310;
+  pointer-events: none;
+}
+.ad-stream::before, .ad-stream svg {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+}
+/* WebView 114 needs the prefixed mask; an unmasked currentColor fill
+   would paint the whole bounding box. All three maps fit their own box. */
+.ad-stream::before, .ad-stream svg, .ad-stream-star {
+  -webkit-mask: var(--stream-map) center / 100% 100% no-repeat;
+  mask: var(--stream-map) center / 100% 100% no-repeat;
+}
+.ad-stream::before {
+  content: ''; background: currentColor;
+  --stream-map: url('../assets/space/stream.webp');
+}
+.ad-stream svg {
+  --stream-map: url('../assets/space/stream-ink.webp');
+}
+.ad-stream-star {
+  position: absolute; z-index: -1; translate: -50% -50%;
+  width: 23.47%; aspect-ratio: 1;
+  /* The two falloff curves are baked into the mask. Only the tint changes. */
+  background: currentColor;
+  --stream-map: url('../assets/space/orbit-spark.webp');
+}
+.ad-stream-star::after {
+  content: ''; position: absolute; inset: 47.5%; border-radius: 50%; background: white;
+}
+@media (orientation: landscape) {
+  .ad-stream::before {
+    /* Same dust, with the edges tapered before compositing on wide screens. */
+    --stream-map: url('../assets/space/stream-wide.webp');
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* The stream stays behind the moving sleeve as its new colour comes in. */
+  [data-vinyl=true][data-rhythm=true] .ad-record { transition: color 820ms ease; }
+}
+.ad-music-shell .ad-record-jog {
+  position: absolute; translate: -50% -50%; height: 28%;
+  width: 26%; min-width: 44px; min-height: 44px; z-index: 3;
+  pointer-events: auto; touch-action: none; cursor: ns-resize; user-select: none; scale: 1;
+}
+.ad-record-jog:focus-visible { outline: 1px solid currentColor; border-radius: 50%; }
+.ad-record-readout {
+  position: absolute;
+  inset: 0;
+  border-radius: 5% 14%;
+  pointer-events: none;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 10px;
+  padding: 6%;
+  align-items: baseline;
+  align-content: end;
+  background: linear-gradient(transparent 25%, #090d1599 58%, #090d15fa);
+  color: #fffaf0;
+  text-shadow: 0 1px 5px #0009;
+  container-type: inline-size;
+}
+.ad-record-readout time { font: 500 clamp(16px, 10cqw, 34px)/1.1 var(--font-mono); }
+.ad-record-readout small { font-size: clamp(12px, 5.5cqw, 17px); color: var(--lyric-ink); }
+.ad-record-readout[data-cancel=true] small { color: #ffd3af; }
+.ad-record-readout small:first-child { grid-column: 1 / -1; }
+.ad-record-readout > span {
+  grid-column: 1 / -1;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: clamp(13px, 6.4cqw, 22px);
+  line-height: 1.35;
+  text-wrap: balance;
+}
+@keyframes ad-jog-hint { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .ad-record[data-jogging=false] + .ad-record-readout { animation: ad-jog-hint .25s ease 1.5s both; }
+}
+[data-vinyl=true] .ad-music-meta {
+  grid-area: meta;
+  min-width: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  margin: 0;
+}
+[data-vinyl=true] .ad-track-info { width: 100%; }
+[data-vinyl=true] .ad-music-meta [data-music-menu=source] { max-width: 35%; }
+[data-vinyl=true] .ad-track-title { font-size: clamp(19px, 2.18vw, 28px); }
+@media (min-height: 540px) and (min-width: 800px) and (orientation: landscape),
+  (min-height: 820px) and (min-width: 540px) and (orientation: portrait) {
+  [data-vinyl=true] .ad-track-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+}
+[data-vinyl=true] .ad-track-artist { font-size: clamp(15px, 1.65vw, 20px); color: var(--lyric-sub); }
+[data-vinyl=true] .ad-music-right {
+  grid-area: line;
+  padding-block: 8px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+[data-vinyl=true] .ad-stage-verse {
+  width: 100%; align-self: flex-start; margin: 0; padding-right: 6px;
+  max-height: none; overflow: visible; line-break: strict;
+}
+[data-vinyl=true] .ad-stage-verse[data-fit=dense] { max-height: 100%; overflow: auto; }
+[data-vinyl=true] .ad-stage-verse[data-fit=dense][data-length] .ad-stage-current {
+  font-size: clamp(14px, 3.4vmin, 26px);
+  line-height: 1.2;
+}
+[data-vinyl=true] .ad-stage-verse[data-fit=dense][data-length] .ad-stage-translation {
+  font-size: clamp(12px, 2vmin, 16px);
+  margin-top: .28em;
+  line-height: 1.24;
+}
+[data-vinyl=true] .ad-stage-verse[data-fit=compact][data-length] .ad-stage-current {
+  font-size: clamp(15px, 3.95vmin, 32px);
+  line-height: 1.22;
+}
+[data-vinyl=true] .ad-stage-verse[data-fit=compact][data-length] .ad-stage-translation {
+  font-size: clamp(13px, 2.3vmin, 18px);
+  margin-top: .32em;
+  line-height: 1.32;
+}
+[data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-current {
+  padding-inline: .03em .1em;
+  line-height: 1.23;
+  letter-spacing: -.006em;
+}
+[data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-current[lang=zh] {
+  padding-inline: 0;
+  line-height: 1.35;
+  letter-spacing: .045em;
+}
+[data-vinyl=true] .ad-verse-word { display: inline-block; white-space: nowrap; }
+[data-vinyl=true] .ad-stage-verse:not([data-length=short]) .ad-stage-current[lang=zh] { letter-spacing: .015em; }
+[data-vinyl=true] .ad-stage-verse .ad-stage-translation {
+  margin-top: .48em;
+  font-size: var(--ad-translation);
+  letter-spacing: .02em;
+  text-wrap: balance;
+}
+[data-vinyl=true] .ad-plain-lyrics { padding-block: 20px; width: 100%; }
+[data-vinyl=true] .ad-stage-next, [data-vinyl=true] .ad-music-weather { display: none; }
+[data-vinyl=true] .ad-music-scrubber { grid-area: time; margin-top: 14px; }
+[data-vinyl=true] .ad-music-controls { grid-area: keys; }
+/* The same track position and buttons stay under the finger when a
+   lyric sheet arrives late or the next piece is instrumental. */
+[data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-title {
+  font-size: clamp(24px, 3.4vw, 44px);
+  font-weight: 450;
+}
+@media (orientation: portrait), (orientation: landscape) and (max-width: 799px) {
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-title {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+  }
+}
+@media (orientation: landscape) {
+  [data-vinyl=true] .ad-music-grid { height: auto; }
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-music-meta { display: contents; }
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-info { grid-area: line; }
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) [data-music-menu=source] {
+    grid-area: meta; margin-top: 18px; max-width: 95%; justify-self: start;
+  }
+  [data-vinyl=true] .ad-music-right { height: 100%; min-height: 0; contain: size; }
+  [data-vinyl=true] .ad-music-grid:has(.ad-music-right) .ad-music-meta { margin-top: 18px; }
+  [data-vinyl=true] .ad-music-controls { margin-top: 18px; }
+  [data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-current {
+    font-size: max(18px, calc(clamp(25px, 3.72vw, 55px) * var(--line-scale)));
+  }
+  [data-vinyl=true] .ad-stage-verse .ad-stage-translation { font-size: clamp(15px, 1.8vw, 23px); }
+  [data-vinyl=true] .ad-stage-verse:not([data-length=long], [data-fit]) .ad-stage-next {
+    display: block;
+    margin-top: min(4.1dvh, 36px);
+    font-size: clamp(16px, 1.9vw, 25px);
+    color: var(--lyric-near);
+    opacity: .62;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Let the preview rise as the previous line clears. The original and
+     its translation travel together, even if the latter arrives late. */
+  [data-vinyl=true][data-rhythm=true] .ad-stage-verse > * {
+    transition: translate 290ms cubic-bezier(.47,.05,.62,1), opacity 265ms ease-in;
+  }
+  [data-vinyl=true][data-rhythm=true] .ad-stage-verse[data-leaving=true] > :not(.ad-stage-next) {
+    translate: 0 -8px;
+    opacity: .76;
+  }
+  [data-vinyl=true][data-rhythm=true] .ad-stage-verse[data-leaving=true] .ad-stage-next {
+    translate: 0 calc(-1 * min(3.4dvh, 31px));
+    opacity: .72;
+  }
+}
+
+[data-vinyl=true] .ad-like-hint { top: 15%; left: 27%; }
+@media (orientation: landscape) and (min-width: 800px) and (min-height: 540px) {
+  /* The printed edge sits 13% in from the dust. Align the two lines of
+     type to the print, leaving the whole first line for the song title. */
+  [data-vinyl=true] .ad-music-grid:has(.ad-music-right) .ad-music-meta {
+    margin-inline: 13%; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px 10px; align-content: center;
+  }
+  [data-vinyl=true] .ad-music-grid:has(.ad-music-right) .ad-track-info { display: contents; }
+  [data-vinyl=true] :is(.ad-track-title, .ad-open-sleeve) { grid-column: 1 / -1; }
+  [data-vinyl=true] .ad-track-credit { margin: 0; }
+  [data-vinyl=true] .ad-music-grid:has(.ad-music-right) [data-music-menu=source] {
+    max-width: min(11vw, 112px); margin-block: -11px;
+  }
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) [data-music-menu=source] { margin-left: 13%; }
+  /* Only tighten short, full-width phrases that just miss the column.
+     Keep longer lines at reading size and let them balance across rows. */
+  [data-vinyl=true] .ad-stage-verse { container-type: inline-size; }
+  [data-vinyl=true] .ad-stage-verse[data-length=short]:not([data-fit=compact], [data-fit=dense]) .ad-stage-current[lang=zh] {
+    font-size: min(clamp(25px, 3.72vw, 55px), 97cqi / var(--short-han, 1));
+    letter-spacing: .022em;
+  }
+}
+@media (orientation: landscape) and (min-width: 800px) and (min-height: 481px) {
+  [data-vinyl=true] .ad-music-controls {
+    min-height: max(72px, clamp(19px, 2.18vw, 28px) * 2.48 + clamp(15px, 1.65vw, 20px) * 1.38 + 6px);
+  }
+}
+@media (orientation: portrait) {
+  [data-vinyl=true] .ad-music-grid {
+    grid-template:
+      "art" auto
+      "line" auto
+      "meta" auto
+      "time" auto
+      "keys" auto / minmax(0, min(81vw, 48dvh, 592px));
+    justify-content: center;
+  }
+  [data-vinyl=true] .ad-music-cover-wrap {
+    width: 74%;
+    margin-block: 0 1dvh;
+  }
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-music-meta {
+    grid-row: line-start / meta-end;
+    margin: 0;
+    min-height: calc(var(--phrase) + var(--credit));
+  }
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-title {
+    font-size: clamp(24px, min(6.6vw, 4.5dvh), 46px);
+    color: var(--lyric-ink);
+  }
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-credit {
+    margin-top: .65em;
+  }
+  [data-vinyl=true] .ad-music-meta [data-music-menu=source] { max-width: 39%; }
+  [data-vinyl=true] .ad-track-title { font-size: clamp(18px, 3.4vw, 26px); }
+  [data-vinyl=true] .ad-track-artist { font-size: clamp(14px, 2.9vw, 20px); }
+  [data-vinyl=true] .ad-music-grid { --phrase: min(18dvh, 216px); --credit: clamp(64px, 12.5vw, 90px); }
+  [data-vinyl=true] .ad-music-right { height: var(--phrase); }
+  [data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-current {
+    font-size: max(17px, calc(clamp(24px, 5.72vw, 47px) * var(--line-scale)));
+  }
+  [data-vinyl=true] .ad-stage-verse .ad-stage-translation { font-size: clamp(15px, 2.8vw, 22px); }
+  [data-vinyl=true] .ad-stage-verse { padding: 0; }
+  [data-vinyl=true] .ad-music-meta { min-height: var(--credit); padding-top: 1dvh; }
+  [data-vinyl=true] .ad-like-hint { top: 15%; left: 35%; }
+}
+/* The line box still needs the second title row when only one line is used.
+   Otherwise a longer song title moves both the cover and the play button. */
+@media (orientation: portrait) and (min-width: 540px) and (min-height: 820px) {
+  [data-vinyl=true] .ad-music-grid {
+    --credit: calc(clamp(18px, 3.4vw, 26px) * 2.48 + clamp(14px, 2.9vw, 20px) * 1.38 + 6px + 1dvh);
+  }
+}
+@media (orientation: portrait) and (max-width: 539px) {
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-title {
+    font-size: clamp(21px, 6vw, 28px); -webkit-line-clamp: 3;
+  }
+  [data-vinyl=true] .ad-music-cover-wrap {
+    width: clamp(108px, 100dvh - 414px, 74%);
+    margin-bottom: clamp(12px, 3dvh, 30px);
+  }
+  [data-vinyl=true] .ad-music-grid { grid-template-columns: minmax(0, 84vw); }
+  [data-vinyl=true] .ad-music-right { padding-block: 7px; }
+  [data-vinyl=true] .ad-music-scrubber { margin-top: 6px; }
+  [data-vinyl=true] .ad-music-meta { gap: 7px; padding-top: 0; }
+  [data-vinyl=true] .ad-like-hint { font-size: 11px; max-width: 55%; }
+}
+@media (orientation: portrait) and (max-width: 539px) and (max-height: 690px) {
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-title {
+    -webkit-line-clamp: 2;
+  }
+  [data-vinyl=true] .ad-music-grid { --phrase: 118px; --credit: 50px; }
+  /* Balance the gaps above and below the lyrics, clear of the title hit area. */
+  [data-vinyl=true] .ad-music-right { padding-block: 2px; margin-block: -10px 10px; }
+  [data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-current { font-size: 18px; }
+  [data-vinyl=true] .ad-stage-verse .ad-stage-translation { font-size: 13px; line-height: 1.3; }
+  [data-vinyl=true] .ad-track-title { font-size: 18px; }
+}
+@media (orientation: landscape) and (max-height: 480px), (orientation: landscape) and (max-width: 799px) {
+  [data-vinyl=true] .ad-music-grid:not(:has(.ad-music-right)) .ad-track-title { font-size: clamp(17px, 5.2dvh, 24px); }
+  [data-vinyl=true] .ad-music-grid {
+    grid-template-columns: min(33vw, 57dvh) minmax(0, 1fr);
+    column-gap: max(64px, 9vw);
+  }
+  [data-vinyl=true] .ad-music-grid:has(.ad-music-right) .ad-music-meta { margin-top: 5px; }
+  [data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-next { display: none; }
+  [data-vinyl=true] .ad-music-meta { gap: 4px; }
+  [data-vinyl=true] .ad-music-meta [data-music-menu=source] > button { min-height: 28px; }
+  [data-vinyl=true] .ad-music-right { padding-block: 5px; }
+  [data-vinyl=true] .ad-music-scrubber, [data-vinyl=true] .ad-music-controls { margin-top: 4px; }
+  [data-vinyl=true] .ad-play-toggle { width: 46px; height: 46px; }
+  [data-vinyl=true] .ad-track-title { font-size: 20px; }
+  [data-vinyl=true] .ad-track-artist { font-size: 13px; }
+  [data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-current { font-size: 17px; }
+  [data-vinyl=true] .ad-stage-verse .ad-stage-translation { margin-top: 3px; font-size: 13px; }
+}
+@media (orientation: landscape) and (max-height: 365px) {
+  .ad-music-shell[data-vinyl=true] { padding: 47px 4vw 56px; }
+  [data-vinyl=true] .ad-music-meta { flex-direction: row; align-items: center; gap: 8px; }
+  [data-vinyl=true] .ad-music-meta [data-music-menu=source] { max-width: 39%; }
+  [data-vinyl=true] .ad-track-title { font-size: 17px; }
+  [data-vinyl=true] .ad-music-right { padding-block: 0; }
+  [data-vinyl=true] .ad-stage-verse[data-length] .ad-stage-current { font-size: 16px; }
+}

@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -13,22 +12,22 @@ if str(ROOT) not in sys.path:
 
 from backend.tablet_power import restore_connected_sync
 from backend.usb_manager import (
+    USB_HELP,
     UsbManager,
     ensure_adb_installed,
     install_tablet_app,
-    is_tablet_app_installed,
     locate_adb,
     open_tablet_app,
     open_tablet_browser,
 )
 
 
-def _try_open_on_tablet(adb: Path, port: int) -> bool:
-    if is_tablet_app_installed(adb):
-        ok, _ = open_tablet_app(adb, port, auto_install=False)
-        if ok:
-            return True
-    return open_tablet_browser(adb, port)
+SELECT_DEVICE = "首次连接有多台 USB 设备，请只保留目标副屏，或用 AIRDESK_DEVICE_SERIAL 指定序列号。"
+
+
+def _try_open_on_tablet(adb: Path, port: int, serial: str) -> bool:
+    ok, _ = open_tablet_app(adb, port, auto_install=False, serial=serial)
+    return ok or open_tablet_browser(adb, port, serial=serial)
 
 
 async def _prepare_usb(port: int, open_tablet: bool) -> None:
@@ -50,11 +49,12 @@ async def _prepare_usb(port: int, open_tablet: bool) -> None:
     if connected:
         print(f"[AirDesk] 已检测到 USB 平板: {model or 'Android/HarmonyOS 设备'}")
         print(f"[AirDesk] 已自动打通 USB 本地回环端口: 127.0.0.1:{port}")
-        if open_tablet:
-            if _try_open_on_tablet(adb, port):
-                print("[AirDesk] 已在平板端自动唤起 AirDesk 页面")
+        if open_tablet and mgr.last_serial and _try_open_on_tablet(adb, port, mgr.last_serial):
+            print("[AirDesk] 已在平板端自动唤起 AirDesk 页面")
+    elif mgr.selection_required:
+        print(f"[AirDesk] {SELECT_DEVICE}")
     else:
-        print("[AirDesk] 暂未检测到已开启 USB 调试的平板（插上数据线并允许 USB 调试后会自动重连）")
+        print('[AirDesk] ' + '。'.join(USB_HELP[mgr.status]))
 
 
 def main() -> None:
@@ -73,7 +73,12 @@ def main() -> None:
         if adb is None:
             print("[AirDesk] 未检测到 adb，请先运行一次 AirDesk 自动配置 adb。")
             return
-        ok, status = install_tablet_app(adb)
+        mgr = UsbManager(args.port)
+        target = asyncio.run(mgr.resolve_device(adb))
+        if not target:
+            print('[AirDesk] 未安装。' + '。'.join(USB_HELP[mgr.status]))
+            return
+        ok, status = install_tablet_app(adb, serial=target[0])
         print(f"[AirDesk] 平板端 App 安装{'成功' if ok else '失败'}: {status}")
         return
 

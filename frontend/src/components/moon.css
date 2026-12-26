@@ -1,0 +1,88 @@
+.ad-moon-coast {
+  --moon-x: 71.9%;
+  --moon-y: 45%;
+  --moon-d: clamp(54px, min(10vw, 12.5dvh), 202px);
+  --water: 29.6%;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #09141c url('../assets/clock/lunar-l.webp') center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+.ad-moon-track {
+  position: absolute;
+  width: var(--moon-d);
+  aspect-ratio: 1;
+  left: var(--moon-x);
+  top: var(--moon-y);
+  translate: -50% -50%;
+}
+.ad-moon-disk {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  mix-blend-mode: screen;
+  outline-offset: 8px;
+  overflow: hidden;
+}
+.ad-moon-disk[role] { touch-action: none; pointer-events: auto; cursor: grab; }
+.ad-moon-disk:active { cursor: grabbing; }
+.ad-moon-disk svg { display: block; width: 100%; height: 100%; pointer-events: none; rotate: -18deg; opacity: .94; }
+.ad-moon-disk image:first-of-type { opacity: .026; }
+.ad-moon-disk circle { opacity: .055; }
+.ad-moon-disk {
+  -webkit-mask-image: linear-gradient(168deg, black 41%, #0008 95%);
+  mask-image: linear-gradient(168deg, black 41%, #0008 95%);
+}
+.ad-moon-glow {
+  position: absolute;
+  inset: -114%;
+  background: radial-gradient(circle, #e6f6ff20 7%, #ffefc943 15%, #e1f4ff1f 25%, transparent 61%);
+  mix-blend-mode: screen;
+}
+.ad-moon-sea { position: absolute; inset: 0; height: 100%; width: 100%; }
+.ad-moon-sea[data-live] + .ad-moon-track :is(.ad-moon-glow, .ad-moon-disk svg) { display: none; }
+.ad-moon-reading {
+  position: absolute;
+  top: calc(100% + 2.2dvh);
+  left: 50%;
+  translate: -50% 0;
+  color: #fffef0;
+  text-shadow: 0 1px 6px #000, 0 0 12px #000;
+  font-size: clamp(14px, 2.14vmin, 21px);
+  white-space: nowrap;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.ad-moon-reading span { margin: 0 .8em; letter-spacing: .1em; }
+.ad-moon-reading small { font-size: max(12px, .78em); color: #dce7ec; }
+.ad-moon-reading::before {
+  content: ''; position: absolute; inset: -30% -35%; z-index: -1;
+  background: radial-gradient(ellipse, #05121bd6, #05121b70 48%, transparent 72%);
+}
+@media (orientation: portrait) {
+  .ad-moon-coast {
+    --moon-x: 50%;
+    --moon-y: 58%;
+    --moon-d: max(46px, min(18vw, 9.3dvh));
+    --water: 22%;
+    background-image: url('../assets/clock/lunar-p.webp');
+  }
+  .ad-clock[data-scene=lunar] { padding-top: max(9dvh, 70px); }
+  .ad-clock[data-scene=lunar] .ad-clock-digits { width: min(68vw, 43dvh); }
+  .ad-clock[data-scene=lunar] .ad-clock-date { margin-top: 1.5dvh; }
+  .ad-moon-reading { top: calc(100% + 1dvh); }
+}
+@media (orientation: portrait) and (max-height: 819px) {
+  .ad-clock:has(.ad-clock-playing:not([inert])) .ad-moon-coast {
+    --moon-y: 61.5%;
+  }
+}
+@media (orientation: portrait) and (max-height: 669px) {
+  .ad-clock[data-scene=lunar] .ad-clock-date { margin-top: .5dvh; font-size: 14px; }
+  .ad-clock[data-scene=lunar] .ad-clock-playing button { padding-block: 4px; }
+  .ad-clock[data-scene=lunar] .ad-clock-digits { width: min(68vw, 39dvh); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ad-moon-reading { animation: ad-rise .2s ease both; }
+}

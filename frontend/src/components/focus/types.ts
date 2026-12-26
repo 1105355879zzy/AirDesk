@@ -1,14 +1,12 @@
 /**
  * Focus page — scene contract.
  *
- * FocusView owns timing, state easing and the DOM controls; a scene only
- * receives a `SceneFrame` once per drawn frame and paints its canvas.
- * Every scene gets its own fresh <canvas> (keyed by scene id), so a scene may
- * freely choose WebGL / WebGL2 / Canvas2D.
+ * FocusView owns the timer and controls. A canvas scene receives a SceneFrame
+ * for each redraw. Illustrated scenes animate their own lightweight layers.
  */
 import type { PomodoroMode, PomodoroStatus } from '../../hooks/usePomodoro';
 
-export type FocusSceneId = 'sea' | 'eclipse';
+export type FocusSceneId = 'orbit' | 'sea' | 'eclipse';
 
 export interface SceneFrame {
   /** Monotonic wall seconds. */
@@ -19,6 +17,9 @@ export interface SceneFrame {
   mode: PomodoroMode;
   /** Smoothed countdown progress 0..1 (1 when finished). */
   progress: number;
+  /** Unsprung route: a break starts at the upper station and travels home. */
+  route: number;
+  resting: boolean;
   /** Smoothed stopwatch elapsed time in hours (continuous, unbounded). */
   hours: number;
   /** Eased 0..1 state weights (sum ≈ 1). */
@@ -35,7 +36,6 @@ export interface SceneFrame {
   /** Eased pointer parallax, -1..1. */
   px: number;
   py: number;
-  eco: boolean;
   reduced: boolean;
 }
 
@@ -46,11 +46,7 @@ export interface FocusRenderer {
   dispose(): void;
 }
 
-export interface SceneCreateOptions {
-  eco: boolean;
-}
-
-export type SceneFactory = (canvas: HTMLCanvasElement, opts: SceneCreateOptions) => FocusRenderer | null;
+export type SceneFactory = (canvas: HTMLCanvasElement) => FocusRenderer | null;
 
 export interface FocusSceneDef {
   id: FocusSceneId;
@@ -62,7 +58,7 @@ export interface FocusSceneDef {
   backdrop: string;
   /** Quiet one-line captions under the readout (falls back to FocusView defaults). */
   ambient?: SceneAmbient;
-  /** Absent (together with `load`) → scene not wired yet (switcher shows it disabled). */
+  /** Painted scenes have no canvas factory and need no animation loop. */
   create?: SceneFactory;
   /** Lazy scene loader for heavy optional renderers (keeps default scene chunk lean & offline). */
   load?: () => Promise<SceneFactory>;

@@ -40,7 +40,7 @@ import {
   type BufferGeometry,
   type IUniform,
 } from 'three';
-import { clamp, lerp, smoothstep, type FocusRenderer, type SceneCreateOptions, type SceneFrame } from '../types';
+import { clamp, lerp, smoothstep, type FocusRenderer, type SceneFrame } from '../types';
 import { SKY_FRAG, SKY_VERT, STONE_FRAG, STONE_VERT, WATER_FRAG, WATER_VERT } from './seaShader';
 import { OBELISK, OBELISK_H, buildMonolith } from './seaGeometry';
 import { makeRippleTexture, makeStoneTexture } from './seaTextures';
@@ -177,7 +177,6 @@ class SeaRenderer implements FocusRenderer {
   constructor(
     private canvas: HTMLCanvasElement,
     renderer: WebGLRenderer,
-    private eco: boolean,
   ) {
     this.renderer = renderer;
     renderer.autoClear = true;
@@ -187,7 +186,7 @@ class SeaRenderer implements FocusRenderer {
     const stone = makeStoneTexture(aniso);
     this.rt = new WebGLRenderTarget(1, 1, {
       type: UnsignedByteType,
-      samples: eco ? 0 : 4,
+      samples: 4,
       depthBuffer: true,
       stencilBuffer: false,
       generateMipmaps: false,
@@ -266,9 +265,9 @@ class SeaRenderer implements FocusRenderer {
 
   resize(w: number, h: number, dpr: number): void {
     // Native resolution (no upscaling blur): full DPR up to 2, with a sanity
-    // pixel cap for 4K panels. Eco (always-on tablets) caps DPR at 1.5.
-    let pr = this.eco ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
-    const cap = this.eco ? 2_100_000 : 4_400_000;
+    // pixel cap for 4K panels.
+    let pr = Math.min(dpr, 2);
+    const cap = 4_400_000;
     if (w * h * pr * pr > cap) pr = Math.sqrt(cap / (w * h));
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(Math.max(1, w), Math.max(1, h), false);
@@ -376,7 +375,7 @@ class SeaRenderer implements FocusRenderer {
   }
 }
 
-export function createSeaScene(canvas: HTMLCanvasElement, opts: SceneCreateOptions): FocusRenderer | null {
+export function createSeaScene(canvas: HTMLCanvasElement): FocusRenderer | null {
   let renderer: WebGLRenderer;
   try {
     renderer = new WebGLRenderer({
@@ -387,13 +386,13 @@ export function createSeaScene(canvas: HTMLCanvasElement, opts: SceneCreateOptio
       stencil: false,
       premultipliedAlpha: true,
       preserveDrawingBuffer: false,
-      powerPreference: opts.eco ? 'low-power' : 'high-performance',
+      powerPreference: 'high-performance',
     });
   } catch (err) {
     console.warn('[focus] WebGL unavailable', err);
     return null;
   }
-  return new SeaRenderer(canvas, renderer, opts.eco);
+  return new SeaRenderer(canvas, renderer);
 }
 
 /** CSS stand-in (first paint / no WebGL): the blue-hour key art in gradients. */

@@ -95,31 +95,28 @@ class LyricsProvider:
             netease_song_id or '',
         ]
         key = hashlib.sha256(json.dumps(signature).encode()).hexdigest()
+        # Waiters own the same lock during handoff, even when locked() is
+        # momentarily false. The weak map drops it when the last reader leaves.
         lock = self._locks.setdefault(key, asyncio.Lock())
-        try:
-            async with lock:
-                if key in self._cache:
-                    expires, cached = self._cache[key]
-                    if expires > time.time():
-                        self._cache.move_to_end(key)
-                        return cached
-                path = self.cache_dir / (key + '.json')
-                stored = await asyncio.to_thread(self._read_cache, path)
-                if stored is None:
-                    result = await self._fetch(title, artist, album, duration_ms, netease_song_id)
-                    expires = time.time() + (900 if result[0] == 'not_found' else 30 * 86400)
-                    await asyncio.to_thread(self._write_cache, path, expires, result)
-                else:
-                    expires, result = stored
-                self._cache[key] = (expires, result)
-                self._cache.move_to_end(key)
-                if len(self._cache) > 128:
-                    self._cache.popitem(last=False)
-                return result
-        finally:
-            # Existing waiters keep the lock alive; a completed fill is already in memory.
-            if self._locks.get(key) is lock and not lock.locked():
-                self._locks.pop(key, None)
+        async with lock:
+            if key in self._cache:
+                expires, cached = self._cache[key]
+                if expires > time.time():
+                    self._cache.move_to_end(key)
+                    return cached
+            path = self.cache_dir / (key + '.json')
+            stored = await asyncio.to_thread(self._read_cache, path)
+            if stored is None:
+                result = await self._fetch(title, artist, album, duration_ms, netease_song_id)
+                expires = time.time() + (900 if result[0] == 'not_found' else 30 * 86400)
+                await asyncio.to_thread(self._write_cache, path, expires, result)
+            else:
+                expires, result = stored
+            self._cache[key] = (expires, result)
+            self._cache.move_to_end(key)
+            if len(self._cache) > 128:
+                self._cache.popitem(last=False)
+            return result
 
     @staticmethod
     def _read_cache(path: Path):

@@ -10,10 +10,10 @@ import subprocess
 import sys
 import tempfile
 import time
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -62,6 +62,8 @@ class MediaCollector:
         self._session_job: asyncio.Task | None = None
         # WinRT objects stay on the SMTC thread.
         self._manager = None
+        # Accessed only by the SMTC worker. Never persist a pending seek.
+        self._paused_seek: tuple[str, timedelta, datetime, int] | None = None
         self._thumbnail = (None, None)
         self._audio_lock = asyncio.Lock()
         self._transport_lock = asyncio.Lock()
@@ -301,6 +303,20 @@ class MediaCollector:
         return await asyncio.gather(self._read_smtc(preferred_source), asyncio.to_thread(self._netease.read),
                                     return_exceptions=True)
 
+    @staticmethod
+    def _seek_key(app, props, timeline, info) -> str | None:
+        # The probe can supply a position even when Windows has no seekable session.
+        if not app or not props.title or timeline.end_time <= timeline.start_time:
+            return None
+        try:
+            if not info.controls.is_playback_position_enabled:
+                return None
+        except (AttributeError, OSError, RuntimeError):
+            # An unavailable control must not hide an otherwise readable session.
+            return None
+        identity = (app, props.title, props.artist, props.album_title, str(timeline.start_time), str(timeline.end_time))
+        return hashlib.blake2s(json.dumps(identity).encode(), digest_size=12).hexdigest()
+
     async def _read_smtc(self, preferred_source: str) -> MediaState:
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback
 
@@ -321,13 +337,15 @@ class MediaCollector:
                 sources.setdefault(app.lower(), app)
         fields = dict(preferred_source=preferred_source, available_sources=list(sources.values()))
         if session is None:
+            self._paused_seek = None
             self._thumbnail = (None, None)
             return MediaState(**fields)
 
         props = await session.try_get_media_properties_async()
         timeline = session.get_timeline_properties()
         now = time.time()
-        playing = session.get_playback_info().playback_status == Playback.PLAYING
+        info = session.get_playback_info()
+        playing = info.playback_status == Playback.PLAYING
         app = session.source_app_user_model_id or ''
         if app:
             self._sticky_source = app.lower()
@@ -347,8 +365,19 @@ class MediaCollector:
         position_ms = max(0, int(position * 1000))
         if duration:
             position_ms = min(position_ms, duration)
+        seek_key = self._seek_key(app, props, timeline, info)
+        # Some players accept a paused seek but leave the pre-seek timeline in
+        # Windows until playback resumes. Only mask that exact obsolete sample.
+        if self._paused_seek is not None:
+            key, old_position, old_stamp, target_ms = self._paused_seek
+            if (info.playback_status == Playback.PAUSED and seek_key == key
+                    and (timeline.position, timeline.last_updated_time) == (old_position, old_stamp)):
+                position_ms = target_ms
+            else:
+                self._paused_seek = None
         media = MediaState(is_available=True, is_playing=playing, title=title, artist=artist,
                            album=album, source_app=app, position_ms=position_ms, duration_ms=duration,
+                           seek_key=seek_key,
                            position_updated_at=int(now * 1000), **fields)
         self._thumbnail = (self._thumbnail_identity(media), props.thumbnail)
         return media
@@ -386,7 +415,7 @@ class MediaCollector:
             if smtc.title and smtc.title != previous.title:
                 self._awaiting_netease_id = last_id
             elif netease_selected or (smtc.preferred_source == 'auto' and not smtc.is_playing):
-                return previous.model_copy(update={'available_sources': sources,
+                return previous.model_copy(update={'available_sources': sources, 'seek_key': None,
                                                    'cover_data_url': self.current_cover_url()})
 
         song_id = ''
@@ -403,6 +432,9 @@ class MediaCollector:
                 'position_updated_at': int(time.time() * 1000),
             })
 
+        if netease_selected and ne and (ne.is_buffering or self._awaiting_netease_id
+                                        or abs(media.duration_ms - smtc.duration_ms) > 1500):
+            media = media.model_copy(update={'seek_key': None})
         liked = await self._is_liked(song_id) if song_id else False
         thumbnail_key = None
         if smtc.is_available and not (self._awaiting_netease_id or (netease_selected and ne and ne.is_buffering)):
@@ -646,7 +678,7 @@ class MediaCollector:
             rgb.save(out, format='JPEG', quality=92, optimize=True)
             return out.getvalue()
 
-    async def _run_transport(self, method: str, preferred_source: str) -> bool:
+    async def _run_transport(self, method: str, preferred_source: str, seek: tuple[str, int] | None = None) -> bool:
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus as Playback
 
         try:
@@ -655,17 +687,40 @@ class MediaCollector:
                 await self._sessions(), Playback.PLAYING, preferred_source,
                 sticky_source=self._sticky_source, sticky_grace=grace,
             )
-            return bool(await getattr(session, method)()) if session is not None else False
+            if session is None:
+                return False
+            if seek is not None:
+                key, ms = seek
+                props = await session.try_get_media_properties_async()
+                timeline = session.get_timeline_properties()
+                info = session.get_playback_info()
+                if self._seek_key(session.source_app_user_model_id, props, timeline, info) != key:
+                    return False
+                # UI time starts at zero; the Windows session uses absolute 100 ns ticks.
+                target = round(timeline.start_time.total_seconds() * 10_000_000) + ms * 10_000
+                if ms < 0 or target >= round(timeline.end_time.total_seconds() * 10_000_000):
+                    return False
+                if timeline.max_seek_time > timeline.min_seek_time and not (
+                    timeline.min_seek_time.total_seconds() <= target / 10_000_000 <= timeline.max_seek_time.total_seconds()
+                ):
+                    return False
+                paused = info.playback_status == Playback.PAUSED
+                marker = (key, timeline.position, timeline.last_updated_time, ms) if paused else None
+                applied = bool(await session.try_change_playback_position_async(target))
+                if applied:
+                    self._paused_seek = marker
+                return applied
+            return bool(await getattr(session, method)())
         except Exception:
             self._manager = None
             return False
 
-    async def _transport(self, method: str) -> bool:
+    async def _transport(self, method: str, seek: tuple[str, int] | None = None) -> bool:
         if sys.platform != 'win32' or self._closed:
             return False
         async with self._transport_lock:
             try:
-                return await asyncio.wait_for(self._on_smtc(self._run_transport, method, self.preferred_source),
+                return await asyncio.wait_for(self._on_smtc(self._run_transport, method, self.preferred_source, seek),
                                               timeout=SMTC_TIMEOUT)
             except Exception:
                 return False
@@ -678,6 +733,9 @@ class MediaCollector:
 
     async def prev(self) -> bool:
         return await self._transport('try_skip_previous_async')
+
+    async def seek(self, key: str, position_ms: int) -> bool:
+        return await self._transport('try_change_playback_position_async', (key, position_ms))
 
     def _initialize_audio_sync(self):
         if self._audio_com is None:
@@ -726,38 +784,53 @@ class MediaCollector:
             self._volume_endpoint_id = None
             raise
 
+    @staticmethod
+    def _output_name(device) -> str | None:
+        from comtypes import GUID
+        from comtypes.automation import VT_LPWSTR
+        from pycaw.api.mmdeviceapi import PROPERTYKEY
+
+        # CreateDevice reads every property, including large vendor blobs.
+        # Only request PKEY_Device_FriendlyName, falling back to DeviceDesc.
+        try:
+            store = device.OpenPropertyStore(0)  # STGM_READ
+        except Exception:
+            return None
+        keys = GUID('{a45c254e-df1c-4efd-8020-67d146a850e0}')
+        for pid in (14, 2):
+            try:
+                value = store.GetValue(PROPERTYKEY(keys, pid))
+                try:
+                    name = value.GetValue() if value.vt == VT_LPWSTR else None
+                    if isinstance(name, str) and name.strip():
+                        return name
+                finally:
+                    value.clear()
+            except Exception:
+                continue
+        return None
+
     def _enumerate_audio_outputs_sync(self) -> tuple[list[AudioOutputDevice], str | None]:
         self._initialize_audio_sync()
         from pycaw.pycaw import AudioUtilities
 
-        collection = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(0, 1)  # active render devices
-        with warnings.catch_warnings():
-            warnings.filterwarnings('ignore', message=r'COMError attempting to get property (83|84|85) from device',
-                                    category=UserWarning, module=r'pycaw\.utils')
-            speakers = None
+        enumerator = AudioUtilities.GetDeviceEnumerator()
+        collection = enumerator.EnumAudioEndpoints(0, 1)  # active render devices
+        try:
+            speakers = enumerator.GetDefaultAudioEndpoint(0, 1)  # multimedia, as in GetSpeakers()
+            active = speakers.GetId()
+        except Exception:
+            active = None
+        outputs = {}
+        for i in range(collection.GetCount() if collection else 0):
             try:
-                speakers = AudioUtilities.GetSpeakers()
-                active = (getattr(speakers, 'id', None) or speakers.GetId()) if speakers else None
+                raw = collection.Item(i)
+                device_id = raw.GetId()
             except Exception:
-                active = None
-            outputs = {}
-            for i in range(collection.GetCount() if collection else 0):
-                try:
-                    raw = collection.Item(i)
-                    device_id = raw.GetId()
-                except Exception:
-                    continue  # The endpoint may have disappeared since enumeration.
-                try:
-                    name = AudioUtilities.CreateDevice(raw).FriendlyName
-                except Exception:
-                    name = None
-                outputs[device_id] = self._audio_output(device_id, name, active)
-            if active and active not in outputs:
-                try:
-                    name = speakers.FriendlyName
-                except Exception:
-                    name = None
-                outputs[active] = self._audio_output(active, name, active)
+                continue  # The endpoint may have disappeared since enumeration.
+            outputs[device_id] = self._audio_output(device_id, self._output_name(raw), active)
+        if active and active not in outputs:
+            outputs[active] = self._audio_output(active, self._output_name(speakers), active)
         return sorted(outputs.values(), key=lambda device: (_OUTPUT_ORDER[device.kind], device.name.casefold(), device.id)), active
 
     @staticmethod
@@ -796,6 +869,7 @@ class MediaCollector:
     def _audio_worker(self, operation: str, value: int | str):
         applied = False
         audio = outputs = None
+        previous_endpoint = self._volume_endpoint_id
         try:
             if operation == 'switch':
                 applied = self._set_audio_output_sync(value)
@@ -807,6 +881,7 @@ class MediaCollector:
             LOG.debug('Could not perform audio operation %s', operation, exc_info=True)
         need_outputs = (
             operation == 'switch'
+            or previous_endpoint != self._volume_endpoint_id
             or (operation == 'read' and (not self.audio_outputs or (time.monotonic() - self._outputs_enumerated_at) >= 10.0))
         )
         if need_outputs:

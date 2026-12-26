@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import stat
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -16,7 +18,7 @@ COMPLETED_DISPLAY_MS = 3 * 60 * 1000
 TAIL_BYTES = 256 * 1024
 ALERTS = {'waiting_user', 'completed', 'error'}
 LABELS = {'antigravity': 'Antigravity', 'codex': 'Codex', 'claude': 'Claude Code', 'custom': 'Custom'}
-PRIORITY = {'error': 6, 'waiting_user': 5, 'working': 4, 'thinking': 3, 'completed': 2, 'idle': 1}
+PRIORITY = {'waiting_user': 6, 'error': 5, 'working': 4, 'thinking': 3, 'completed': 2, 'idle': 1}
 STEP_STATUSES = {
     'done': 'done', 'completed': 'done', 'complete': 'done',
     'in_progress': 'in_progress', 'running': 'in_progress', 'working': 'in_progress',
@@ -207,7 +209,8 @@ def _question(args: dict) -> str:
     raw_questions = args.get('questions')
     questions = _list(raw_questions)
     if questions:
-        text = _text(_object(questions[0]).get('question'))
+        first = _object(questions[0])
+        text = _text(first.get('question')) or _text(first.get('title'))
         if text:
             return _concise_summary(text, max_len=24) or text
     if isinstance(raw_questions, str):
@@ -384,6 +387,19 @@ def _codex_message_text(content) -> str:
     return ''
 
 
+def _codex_reply(text: str) -> list[dict] | None:
+    """Consume the reply envelope without copying answers into the task title."""
+    tag = 'send_user_message_question_reply'
+    if not text.startswith(f'<{tag}>'):
+        return None
+    items = _list(text.removeprefix(f'<{tag}>').removesuffix(f'</{tag}>'))
+    for item in items:
+        key = _list(_object(item).get('questionItemId'))
+        if len(key) >= 2 and key[0] == 'request_user_input_async' and _text(key[1]):
+            return [dict(status='working', answered_question=(key[0], _text(key[1])), keep_summary_if_present=True)]
+    return []
+
+
 def _codex_url_target(url: str) -> str:
     if not isinstance(url, str) or not url.strip():
         return '参考网页'
@@ -400,11 +416,21 @@ def parse_codex_event(row: dict) -> list[dict]:
     payload = _object(row.get('payload'))
     kind = _text(payload.get('type'))
     if row.get('type') == 'response_item':
+        if kind == 'function_call_output':
+            # The async variant returns immediately, before the user responds.
+            call_id = _text(payload.get('call_id'))
+            if call_id:
+                return [dict(status='working', answered_question=('request_user_input', call_id),
+                             keep_summary_if_present=True)]
+            return []
         if kind in ('function_call', 'custom_tool_call'):
             name = _text(payload.get('name'))
             args = _object(payload.get('arguments')) if kind == 'function_call' else {'input': payload.get('input')}
             if payload.get('namespace'):
                 args = {**args, '_namespace': payload.get('namespace')}
+            if name in ('request_user_input', 'request_user_input_async'):
+                return [dict(status='waiting_user', summary=_question(args),
+                             question_key=(name, _text(payload.get('call_id'))))]
             if name == 'update_plan':
                 event = _step_event(_list(args.get('plan')))
                 return [event] if event else []
@@ -435,6 +461,8 @@ def parse_codex_event(row: dict) -> list[dict]:
             role = _text(payload.get('role')).lower()
             raw_text = _codex_message_text(payload.get('content')).strip()
             if role == 'user' and raw_text:
+                if (reply := _codex_reply(raw_text)) is not None:
+                    return reply
                 if raw_text.startswith(('# AGENTS.md', '<INSTRUCTIONS>', '<environment_context>', '<app-context>')):
                     return []
                 cleaned = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', raw_text)
@@ -451,7 +479,10 @@ def parse_codex_event(row: dict) -> list[dict]:
     if row.get('type') != 'event_msg':
         return []
     if kind == 'user_message':
-        topic = _extract_clean_topic(_text(payload.get('message')))
+        text = _codex_message_text(payload.get('message')).strip()
+        if (reply := _codex_reply(text)) is not None:
+            return reply
+        topic = _extract_clean_topic(_text(text))
         return [dict(status='working', topic=topic, summary=topic or '', keep_summary_if_present=not topic)]
     if kind == 'task_started':
         return [dict(status='working', summary='处理任务中', reset=True, steps=[])]
@@ -459,6 +490,8 @@ def parse_codex_event(row: dict) -> list[dict]:
         item = _object(payload.get('item'))
         if _text(item.get('type')) == 'UserMessage':
             raw_text = _codex_message_text(item.get('content')).strip()
+            if (reply := _codex_reply(raw_text)) is not None:
+                return reply
             if raw_text and not raw_text.startswith(('# AGENTS.md', '<INSTRUCTIONS>', '<environment_context>', '<app-context>')):
                 cleaned = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', raw_text)
                 topic = _extract_clean_topic(cleaned)
@@ -525,6 +558,55 @@ class Cursor:
     mtime_ns: int
 
 
+@dataclass
+class _SessionIndex:
+    files: list[str]
+    folders: dict[str, tuple[int, int, int]]
+    expires: float
+
+    def current(self) -> bool:
+        if time.monotonic() >= self.expires:
+            return False
+        try:
+            return all(_folder_stamp(path) == stamp for path, stamp in self.folders.items())
+        except OSError:
+            return False
+
+
+def _folder_stamp(path: str) -> tuple[int, int, int]:
+    info = os.stat(path, follow_symlinks=False)
+    return info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def _index_sessions(root: Path, antigravity: bool) -> _SessionIndex:
+    """Cache paths, never file metadata: old sessions can resume at any time."""
+    index = _SessionIndex([], {}, time.monotonic() + 30)
+    pending = [os.fspath(root)]
+    while pending:
+        folder = pending.pop()
+        try:
+            # Stamp before enumeration so a concurrent addition triggers a rescan.
+            index.folders[folder] = _folder_stamp(folder)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if os.name == 'nt' and entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                                continue
+                            if antigravity:
+                                # Probe this path even if the first transcript is created later.
+                                index.files.append(os.path.join(entry.path, '.system_generated', 'logs', 'transcript.jsonl'))
+                            else:
+                                pending.append(entry.path)
+                        elif not antigravity and entry.name.lower().endswith('.jsonl'):
+                            index.files.append(entry.path)
+                    except OSError:
+                        index.expires = 0
+        except OSError:
+            index.expires = 0
+    return index
+
+
 def _timestamp(value, fallback: int) -> int:
     if isinstance(value, (int, float)):
         try:
@@ -546,8 +628,10 @@ class AiMonitor:
         self._topics: dict[str, str] = {}
         self._focuses: dict[str, str] = {}
         self._awaiting_async: set[str] = set()
+        self._questions: dict[str, tuple[str, str]] = {}
         self._watched: set[str] = set()
         self._cursors: dict[Path, Cursor] = {}
+        self._indexes: dict[Path, _SessionIndex] = {}
         self._seq = 0
         self._scan_lock = asyncio.Lock()
 
@@ -566,6 +650,17 @@ class AiMonitor:
         reset = fields.pop('reset', False) or not old or old.provider != provider
         if old and now < old.updated_at:
             return old
+
+        question = fields.pop('question_key', None)
+        pending = self._questions.get(task_id)
+        if reset or status in ('completed', 'error', 'idle') or fields.pop('answered_question', None):
+            self._questions.pop(task_id, None)
+        elif pending and status in ('working', 'thinking'):
+            # Continue collecting tools and steps while an async question is open.
+            status = 'waiting_user'
+            fields.update(summary=old.summary, keep_summary_if_present=False)
+        if question:
+            self._questions[task_id] = question
 
         topic = fields.pop('topic', None)
         focus = fields.pop('focus', None)
@@ -608,7 +703,7 @@ class AiMonitor:
         if planner_done:
             steps = previous.get('steps') or []
             has_unfinished_steps = any(step.get('status') in ('in_progress', 'pending') for step in steps)
-            if has_unfinished_steps or task_id in self._awaiting_async:
+            if provider != 'codex' and (has_unfinished_steps or task_id in self._awaiting_async):
                 # Intermediate wait turn (e.g. waiting for subagent or background command) — task is still running!
                 status = 'working'
                 keep_summary = True
@@ -649,7 +744,15 @@ class AiMonitor:
         if not reset and fields.get('steps') == []:
             fields.pop('steps')
 
-        changed = reset or old.status != status
+        changed = reset or old.status != status or (question is not None and question != pending)
+        if status == 'waiting_user' and not changed:
+            # A heartbeat (including the default Claude notification) must not
+            # replace a specific question or reopen its acknowledgement.
+            prompt = (fields.get('summary') or '').strip()
+            if not prompt or prompt in ('等待你的确认', '等待你的确认或输入'):
+                fields['summary'] = old.summary or prompt
+            elif prompt != old.summary.strip():
+                changed = True
         seq = old.alert_seq if old else 0
         if changed and status in ALERTS:
             self._seq += 1
@@ -673,9 +776,10 @@ class AiMonitor:
         self._tasks[task_id] = task
         return task
 
-    def acknowledge(self, task_id: str) -> bool:
+    def acknowledge(self, task_id: str, alert_seq: int | None = None) -> bool:
         task = self._tasks.get(task_id)
-        if task is None:
+        # A delayed tap on the previous prompt must not clear a newer alert.
+        if task is None or (alert_seq is not None and task.alert_seq != alert_seq):
             return False
         self._tasks[task_id] = task.model_copy(update={'needs_attention': False})
         return True
@@ -710,42 +814,56 @@ class AiMonitor:
     async def scan(self) -> None:
         async with self._scan_lock:
             now = int(time.time() * 1000)
-            cursors, events = await asyncio.to_thread(self._read_logs, self.home or Path.home(), self._cursors, now)
+            cursors, events = await asyncio.to_thread(
+                self._read_logs, self.home or Path.home(), self._cursors, now, set(self._questions.items()),
+            )
             self._cursors = cursors
             cutoff = now - RECENT_SECONDS * 1000
             for updated, provider, task_id, fields in sorted(events, key=lambda item: item[0]):
+                if 'answered_question' in fields and self._questions.get(task_id) != fields['answered_question']:
+                    continue  # Other tool results, duplicate replies and answers to an earlier prompt.
                 self._watched.add(task_id)
                 self._apply(task_id, provider, fields['status'], updated,
                             **{key: val for key, val in fields.items() if key != 'status'})
             for task_id in tuple(self._watched):
                 if self._tasks[task_id].updated_at < cutoff:
                     self._tasks.pop(task_id)
+                    self._topics.pop(task_id, None)
+                    self._focuses.pop(task_id, None)
+                    self._awaiting_async.discard(task_id)
+                    self._questions.pop(task_id, None)
                     self._watched.remove(task_id)
 
-    @staticmethod
-    def _read_logs(home: Path, previous: dict[Path, Cursor], now: int):
+    def _read_logs(self, home: Path, previous: dict[Path, Cursor], now: int,
+                   questions: set[tuple[str, tuple[str, str]]]):
         sources = (
-            ('antigravity', home / '.gemini' / 'antigravity' / 'brain', '*/.system_generated/logs/transcript.jsonl', parse_antigravity_event),
-            ('codex', home / '.codex' / 'sessions', '**/*.jsonl', parse_codex_event),
-            ('claude', home / '.claude' / 'projects', '**/*.jsonl', parse_claude_event),
+            ('antigravity', home / '.gemini' / 'antigravity' / 'brain', parse_antigravity_event),
+            ('codex', home / '.codex' / 'sessions', parse_codex_event),
+            ('claude', home / '.claude' / 'projects', parse_claude_event),
         )
         cursors = {}
         events = []
         cutoff = now - RECENT_SECONDS * 1000
-        for provider, root, pattern, parse in sources:
-            for path in root.glob(pattern):
+        for provider, root, parse in sources:
+            index = self._indexes.get(root)
+            if index is None or not index.current():
+                index = self._indexes[root] = _index_sessions(root, provider == 'antigravity')
+            for name in index.files:
                 try:
-                    stat = path.stat()
-                    modified = stat.st_mtime_ns // 10**6
-                    if modified < cutoff or not path.is_file():
+                    # On Windows directory metadata can lag writes to an open
+                    # transcript. A single fresh stat also gives its file ID.
+                    info = os.stat(name)
+                    modified = info.st_mtime_ns // 10**6
+                    if modified < cutoff or not stat.S_ISREG(info.st_mode):
                         continue
-                    identity = (stat.st_dev, stat.st_ino)
+                    path = Path(name)
+                    identity = (info.st_dev, info.st_ino)
                     cursor = previous.get(path)
-                    if cursor and cursor.identity == identity and cursor.mtime_ns == stat.st_mtime_ns and cursor.offset == stat.st_size:
+                    if cursor and cursor.identity == identity and cursor.mtime_ns == info.st_mtime_ns and cursor.offset == info.st_size:
                         cursors[path] = cursor
                         continue
-                    floor = max(0, stat.st_size - TAIL_BYTES)
-                    append = cursor and cursor.identity == identity and floor <= cursor.offset < stat.st_size
+                    floor = max(0, info.st_size - TAIL_BYTES)
+                    append = cursor and cursor.identity == identity and floor <= cursor.offset < info.st_size
                     start = cursor.offset if append else floor
                     with path.open('rb') as file:
                         if start and not append:
@@ -774,9 +892,17 @@ class AiMonitor:
                         if updated < last_ts:
                             updated = last_ts
                         last_ts = updated
-                        if updated >= cutoff:
-                            events.extend((min(updated, now), provider, task_id, fields) for fields in parse(row))
-                    cursors[path] = Cursor(identity, start, stat.st_mtime_ns)
+                        if updated < cutoff:
+                            continue
+                        for fields in parse(row):
+                            # Keep same-batch questions as well as pending ones.
+                            # Ordinary tool results need no event-loop sorting.
+                            if 'question_key' in fields:
+                                questions.add((task_id, fields['question_key']))
+                            if 'answered_question' in fields and (task_id, fields['answered_question']) not in questions:
+                                continue
+                            events.append((min(updated, now), provider, task_id, fields))
+                    cursors[path] = Cursor(identity, start, info.st_mtime_ns)
                 except OSError:
                     continue
         return cursors, events

@@ -58,7 +58,8 @@ export function computeLayout(devW: number, devH: number, dpr: number): Layout {
   const R = 12;
   // ~70 CSS px under the dynamic island, expressed in art rows.
   const safeTop = Math.ceil((70 * Math.max(1, dpr)) / S);
-  const minRing = Math.max(safeTop + R + 8, 40);
+  // In portrait the readout sits above the ring; reserve the sky for both.
+  const minRing = Math.max(safeTop + R + 8, 40, devW <= devH ? Math.round(H * 0.395) : 0);
   const pyrH = Math.max(64, Math.min(100, horizon - (minRing + 22)));
   const apexY = horizon - pyrH;
   const gap = 24 + Math.round(Math.min(72, Math.max(0, (H - 250) * 0.35)));

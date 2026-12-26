@@ -10,6 +10,8 @@ backend/tools/
 # Frontend dependencies & build outputs
 frontend/node_modules/
 frontend/dist/
+frontend/dist-offline/
+frontend/dist-pages/
 frontend/tsconfig.tsbuildinfo
 *.local
 

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>连接平板 · AirDesk</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080e16;color:#eef3f8;font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif;--ink:#f1c78b}
+body[data-step="3"]{--ink:#88dcd2}
+main{width:min(940px,90%);margin:auto;padding:clamp(24px,7vh,86px) 0}
+header,footer,.actions{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header,footer{justify-content:space-between;color:#a6b6cb;font-size:14px}
+strong{font-size:22px;font-weight:500;letter-spacing:.025em;color:white}
+section{display:grid;grid-template-columns:1.45fr 1fr;align-items:center;gap:5%;padding:clamp(38px,10vh,104px) 0}
+small{color:var(--ink);letter-spacing:.12em}
+h1{font-size:clamp(27px,3vw,42px);font-weight:450;line-height:1.32;margin:.4em 0;text-wrap:balance}
+p{color:#b6c4d6;margin:0;max-width:33em}#hint{min-height:3.6em}
+button,a{font:inherit;background:none;border:0;cursor:pointer;text-decoration:none;min-height:46px;color:#f0f4f9;padding:9px 0}
+button:hover,a:hover{color:var(--ink)}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--ink);outline-offset:4px}
+.actions{margin-top:25px;gap:24px}.actions button{padding:8px 22px;border-radius:24px;background:var(--ink);color:#08141a}
+details,footer{border-top:1px solid #293542}summary{cursor:pointer;min-height:52px;padding:16px 0}
+details p{max-width:52em;margin:0 0 22px}footer{padding-top:20px}
+svg{width:100%;color:var(--ink)}.wire{stroke-dasharray:4 14;animation:flow 1.3s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-36}}
+@media(prefers-reduced-motion:reduce){.wire{animation:none}}
+@media(max-width:700px){section{display:flex;flex-direction:column-reverse;align-items:start;padding-top:14px}svg{width:min(70%,260px);margin:auto}header{gap:8px}.actions{gap:15px}}
+</style>
+<body>
+<main>
+<header><strong>AirDesk</strong><span>连接引导与诊断</span></header>
+<section>
+<div>
+<small id="step">连接电脑服务</small>
+<div role="status"><h1 id="title">正在检查连接</h1><p id="hint">请稍等片刻。</p></div>
+<div class="actions"><button id="check" type="button">重新检查</button><a href="/">在电脑预览</a></div>
+</div>
+<svg viewBox="0 0 350 220" fill="none" stroke-width="1.5" stroke="#526781" aria-hidden="true">
+<defs><radialGradient id="light"><stop stop-color="currentColor" stop-opacity=".18"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></radialGradient></defs>
+<circle cx="229" cy="105" r="111" fill="url(#light)" stroke="none"/>
+<path d="M45 46h166q8 0 8 8v92H37V54q0-8 8-8ZM37 146l-23 18h150M14 164v4q0 6 9 6h90"/>
+<path d="M49 131V57h156M76 90h16m-8-8v16M155 69h8m-4-4v8"/>
+<rect x="140" y="86" width="164" height="108" rx="10" fill="#0d1824" stroke="#94aac6"/>
+<g stroke="currentColor" transform="translate(222 140) rotate(-23)">
+<circle r="34" stroke-dasharray="1 6" opacity=".6"/><circle r="22" opacity=".7"/>
+<ellipse rx="52" ry="10"/><circle cx="44" cy="-5.3" r="3.1" fill="currentColor"/>
+</g>
+<path d="M38 171C23 206 116 211 116 159Q116 143 130 143H140"/>
+<path class="wire" stroke="currentColor" d="M38 171C23 206 116 211 116 159Q116 143 130 143H140"/>
+</svg>
+</section>
+<details><summary>第一次连接，在哪里打开 USB 调试？</summary>
+<p>打开平板的「设置 → 关于平板」，连续点按版本号，直到出现开发者提示。在设置中搜索「USB 调试」并开启。用数据线连接电脑，保持平板解锁，允许这台电脑调试。首次绑定只保留目标副屏。</p></details>
+<details><summary>怎么在平板上显示画面？</summary>
+<p>等上方显示通道就绪，右键 Windows 任务栏右下角的 AirDesk 图标，选择「在平板打开（AirDesk App）」。也可以选「在平板打开（浏览器网页）」，无需安装应用。平板端不需要联网。</p></details>
+<details><summary>更新便携版，如何保留设置和足迹？</summary>
+<p>保持平板连接，从托盘正常退出旧版，等平板设置恢复。将新版本解压到空目录，把旧版文件夹拖到新版的「迁移旧版数据.bat」上，按提示操作。原目录保留作备份。继续使用相同的端口和 App 时，平板会保留原来的外观选择。</p></details>
+<footer><span id="version"></span><button id="copy" type="button">复制诊断信息</button></footer>
+<p id="feedback" role="status"></p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+let report='', timer;
+async function refresh() {
+  if (el('check').disabled) return;
+  clearTimeout(timer);
+  el('check').disabled=true;
+  const cancel=new AbortController(), delay=setTimeout(()=>cancel.abort(),4000);
+  try {
+    const result=await fetch('/api/setup',{cache:'no-store',signal:cancel.signal});
+    if (!result.ok) throw Error();
+    const d=await result.json();
+    const step=d.status==='ready'?3:['unauthorized','offline','reverse_error'].includes(d.status)?2:1;
+    document.body.dataset.step=step;
+    el('step').textContent=['','01　连接设备','02　允许调试','03　打开副屏'][step];
+    if (el('title').textContent!==d.title) {
+      el('title').textContent=d.title;
+      el('hint').textContent=d.hint;
+    }
+    el('version').textContent=`AirDesk ${d.version} · ${d.build} · 端口 ${d.port}`;
+    report=`${el('version').textContent} · USB ${d.status} · Eco ${d.eco}`;
+  } catch {
+    document.body.dataset.step=0;
+    el('step').textContent='电脑服务';
+    el('title').textContent='暂时连不上 AirDesk';
+    el('hint').textContent='请检查系统托盘中的 AirDesk 是否仍在运行。服务恢复后，本页会自动更新。';
+    el('version').textContent='';
+    report='AirDesk · 本机服务不可用';
+  } finally {
+    clearTimeout(delay);
+    el('check').disabled=false;
+    if (!document.hidden) timer=setTimeout(refresh,3000);
+  }
+}
+el('copy').onclick=async()=>{
+  try { await navigator.clipboard.writeText(report); el('feedback').textContent='诊断信息已复制'; }
+  catch { el('feedback').textContent=report; }
+};
+el('check').onclick=refresh;
+document.addEventListener('visibilitychange',()=>document.hidden?clearTimeout(timer):refresh());
+refresh();
+</script>
+</body>
+</html>

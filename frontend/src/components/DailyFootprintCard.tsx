@@ -1,243 +1,295 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { Download, X } from 'lucide-react';
-import type { DailySummary } from '../types/airdesk';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowRight, ChevronLeft, ChevronRight, Download, Eye, EyeOff, Image as ImageIcon, Orbit, X } from 'lucide-react';
+import { useEscape } from '../hooks/useEscape';
+import { useSheetMotion } from '../hooks/useSheet';
+import { useStoredBoolean } from '../hooks/useAirDesk';
+import { labelKind } from '../hooks/focusJournal';
+import type { FocusSyncNotice } from '../hooks/usePomodoro';
+import ActivityWeek, { weeklyReadings, type WeekMetric } from './ActivityWeek';
+import { CoverStamp } from './SongLink';
+import { dayRecord, inRecentWeek } from './dayRecord';
+import type { DailySummary, MediaState } from '../types/airdesk';
 
 const PROVIDER_NAMES = new Map([
   ['antigravity', 'Antigravity'], ['codex', 'Codex'], ['claude', 'Claude Code'], ['custom', 'Agent'],
 ]);
-const EMPTY_MESSAGE = '今天才刚开始，放首歌或跑个 AI 任务就会自动记录在这里';
+const EMPTY_MESSAGE = '听首歌、完成一次专注或等 AI 完工，今天的足迹就会出现在这里。';
 
 export function hasDailyActivity(daily?: DailySummary | null): boolean {
-  return Boolean(daily && (daily.songsPlayed > 0 || daily.aiCompleted > 0 || daily.focusMinutes > 0));
+  return Boolean(daily && (daily.songsPlayed > 0 || daily.listeningMinutes > 0 || daily.aiCompleted > 0 || daily.focusMinutes > 0));
 }
 
-function getCardDetails(daily: DailySummary) {
+function getCardDetails(daily: DailySummary, past?: string | null, archived = false) {
   const providers = Object.entries(daily.aiByProvider).map(([id, count]) => `${PROVIDER_NAMES.get(id) ?? id} ×${count}`);
   const focusLabels = Object.entries(daily.focusByLabel ?? {})
     .sort((a, b) => b[1] - a[1])
     .slice(0, 4);
+  const day = dayRecord(daily, past ?? daily.date);
   const stats = [
-    { label: '今日听歌', value: daily.songsPlayed, unit: '首', caption: `${daily.listeningMinutes} 分钟` },
-    { label: 'AI 完工', value: daily.aiCompleted, unit: '次', caption: providers.length ? `${providers.length} 个来源` : '稳步推进' },
-    { label: '专注时长', value: daily.focusMinutes, unit: '分钟', caption: daily.focusSessions ? `共 ${daily.focusSessions} 段` : '番茄钟累计' },
-  ];
+    { key: 'music', label: past || archived ? '听歌' : '今日听歌', value: day?.songs, unit: '首',
+      caption: day?.listening != null ? `${day.listening} 分钟` : '暂无记录' },
+    { key: 'ai', label: 'AI 完工', value: day?.ai, unit: '次',
+      caption: day?.ai == null ? '暂无记录' : past ? '' : `${providers.length} 个来源` },
+    { key: 'focus', label: '专注时长', value: day?.minutes, unit: '分钟',
+      caption: day ? `共 ${day.sessions} 段` : '暂无记录' },
+  ] as const;
   return { providers, focusLabels, stats };
 }
 
-function downloadPoster(daily: DailySummary) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1080;
-  canvas.height = 1350;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D unavailable');
-  const { providers, focusLabels, stats } = getCardDetails(daily);
-  const font = '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif';
-  const text = (value: string, x: number, y: number, size: number, color: string, maxWidth: number, weight = 400) => {
-    ctx.font = `${weight} ${size}px ${font}`;
-    ctx.fillStyle = color;
-    if (ctx.measureText(value).width > maxWidth) {
-      const chars = Array.from(value);
-      while (chars.length && ctx.measureText(`${chars.join('')}…`).width > maxWidth) chars.pop();
-      value = `${chars.join('')}…`;
-    }
-    ctx.fillText(value, x, y);
-  };
-  const glow = (x: number, y: number, radius: number, color: string) => {
-    const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
-    gradient.addColorStop(0, color);
-    gradient.addColorStop(1, 'transparent');
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, 1080, 1350);
-  };
-  const panel = (x: number, y: number, width: number, height: number) => {
-    ctx.beginPath();
-    ctx.roundRect(x, y, width, height, 26);
-    ctx.fillStyle = 'rgba(255,255,255,0.035)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.09)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  };
-  const bright = '#f3f2f8';
-  const muted = '#a6a5b4';
-
-  ctx.fillStyle = '#07080b';
-  ctx.fillRect(0, 0, 1080, 1350);
-  glow(240, 100, 820, 'rgba(83,87,172,0.25)');
-  glow(1030, 160, 550, 'rgba(205,134,71,0.12)');
-  text(daily.date, 88, 150, 31, muted, 904);
-  text('今日足迹', 88, 272, 94, bright, 904, 600);
-  stats.forEach(({ label, value, unit, caption }, index) => {
-    const x = 88 + index * 308;
-    panel(x, 364, 288, 250);
-    text(label, x + 24, 425, 30, muted, 240);
-    text(`${value} ${unit}`, x + 24, 514, 52, bright, 240, 500);
-    text(caption, x + 24, 572, 25, muted, 240);
-  });
-
-  let nextY = 676;
-  if (daily.topTrack) {
-    const { title, artist, count } = daily.topTrack;
-    panel(88, nextY, 904, 195);
-    text('今日单曲循环最多', 116, nextY + 54, 27, muted, 850);
-    text(`《${title}》`, 116, nextY + 111, 42, bright, 850, 500);
-    text([artist, `${count} 次`].filter(Boolean).join(' · '), 116, nextY + 161, 28, muted, 850);
-    nextY += 235;
-  }
-  if (providers.length) {
-    text('AI 完工来源', 88, nextY + 32, 27, muted, 904);
-    text(providers.join('  ·  '), 88, nextY + 86, 30, bright, 904);
-    nextY += 132;
-  } else if (!hasDailyActivity(daily) && !daily.topTrack) {
-    text(EMPTY_MESSAGE, 88, nextY + 48, 30, muted, 904);
-  }
-
-  if (focusLabels.length) {
-    text('专注标签', 88, nextY + 26, 27, muted, 904);
-    let cx = 88;
-    let cy = nextY + 46;
-    const maxRight = 88 + 904;
-    focusLabels.forEach(([label, minutes]) => {
-      const duration = `${minutes}m`;
-      ctx.font = `400 24px ${font}`;
-      const durationWidth = ctx.measureText(duration).width;
-      const labelWidth = Math.min(340, ctx.measureText(label).width);
-      const width = Math.min(440, labelWidth + durationWidth + 46);
-      if (cx > 88 && cx + width > maxRight) {
-        cx = 88;
-        cy += 54;
-      }
-      ctx.beginPath();
-      ctx.roundRect(cx, cy, width, 42, 21);
-      ctx.fillStyle = 'rgba(255,255,255,0.06)';
-      ctx.fill();
-      text(label, cx + 18, cy + 29, 24, '#e0dfec', width - durationWidth - 46);
-      text(duration, cx + width - durationWidth - 18, cy + 29, 24, muted, durationWidth);
-      cx += width + 16;
-    });
-    nextY = cy + 42;
-  }
-
-  const footerY = Math.max(1188, nextY + 24);
-  ctx.fillStyle = 'rgba(255,255,255,0.10)';
-  ctx.fillRect(88, footerY, 904, 2);
-  text('AirDesk · 桌面伴侣屏', 88, footerY + 67, 28, muted, 904);
-
-  const link = document.createElement('a');
-  link.href = canvas.toDataURL('image/png');
-  link.download = `airdesk-footprint-${daily.date}.png`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
+interface DailyProps {
+  daily: DailySummary;
+  leaving: boolean;
+  archived: boolean;
+  initialMetric?: WeekMetric;
+  initialDate?: string;
+  syncNotice?: FocusSyncNotice;
+  canPrepare: boolean;
+  onPrepare: (label: string) => void;
+  media: MediaState;
+  onOpenMusic?: () => void;
+  onClose: () => void;
 }
 
-export default function DailyFootprintCard({ daily, onClose }: { daily: DailySummary; onClose: () => void }) {
+function DailyRows({ rows, unit, total, onPick }: {
+  rows: [string, number][]; unit: '分钟' | '次'; total: number; onPick?: (label: string) => void;
+}) {
+  const focus = unit === '分钟';
+  if (!rows.length) return <p className="ad-day-empty">{focus ? '还没有专注记录' : '还没有 AI 完工记录'}</p>;
+  return (
+    <div role="group" aria-label={focus ? '专注标签' : '完工来源'} className="ad-day-rows">
+      {rows.map(([key, value]) => {
+        const label = focus ? key : PROVIDER_NAMES.get(key) ?? key;
+        const interactive = onPick && labelKind(label) === 'work';
+        const contents = <>
+          <span className="truncate" title={label}>{label}</span>
+          <span>{value} {unit}</span>
+          {interactive && <ChevronRight aria-hidden size={15} />}
+          <i aria-hidden style={{ width: `${Math.min(100, 100 * value / Math.max(total, 1))}%` }} />
+        </>;
+        return interactive
+          ? <button key={key} type="button" onClick={() => onPick(label)}
+              aria-label={`${label}，累计 ${value} 分钟，带入下一轮专注`}>{contents}</button>
+          : <div key={key}>{contents}</div>;
+      })}
+    </div>
+  );
+}
+
+export default function DailyFootprintCard({ daily, leaving, archived, initialMetric, initialDate, syncNotice, canPrepare, onPrepare, media, onOpenMusic, onClose }: DailyProps) {
   const titleId = useId();
+  const sheetRef = useSheetMotion(leaving);
   const closeRef = useRef<HTMLButtonElement>(null);
   const saveRef = useRef<HTMLButtonElement>(null);
+  const weekRef = useRef<HTMLButtonElement>(null);
+  const [weekly, setWeekly] = useState(false);
   const feedbackTimer = useRef<number | undefined>(undefined);
-  const [feedback, setFeedback] = useState<'saved' | 'error' | null>(null);
-  const { providers, focusLabels, stats } = getCardDetails(daily);
+  const [feedback, setFeedback] = useState<'creating' | 'requested' | 'error' | null>(null);
+  const [poster, setPoster] = useState('');
+  const [summaryOnly, setSummaryOnly] = useStoredBoolean('airdesk:summaryOnly');
+  const [metric, setMetric] = useState<WeekMetric>(() => {
+    if (initialMetric) return initialMetric;
+    const day = dayRecord(daily, initialDate ?? daily.date);
+    return day?.minutes ? 'focus' : day?.songs || day?.listening ? 'music' : day?.ai ? 'ai' : 'focus';
+  });
+  const [selected, select] = useState<string | null>(initialDate ?? null);
+  const native = Boolean(window.AirDeskNative?.isNativeApp?.());
+  const past = selected !== daily.date ? selected : null;
+  const outside = past && !inRecentWeek(daily.date, past);
+  const notice = !past && syncNotice;
+  const details = getCardDetails(daily, past, archived);
+  const { providers, focusLabels, stats } = details;
   const track = daily.topTrack;
+  const sameTrack = Boolean(track && !archived && media.isAvailable && track.title === media.title && track.artist === media.artist);
+  const providerRows = Object.entries(daily.aiByProvider).sort((a, b) => b[1] - a[1]);
+  const canPick = !archived && canPrepare && feedback !== 'creating';
+  const weeklyTotals = useMemo(() => past || summaryOnly
+    ? (['music', 'ai', 'focus'] as const).map(key => weeklyReadings(daily, key))
+    : [], [daily, past, summaryOnly]);
 
   useEffect(() => {
-    closeRef.current?.focus();
+    if (!leaving) closeRef.current?.focus({ preventScroll: true });
+  }, [leaving]);
+  useEffect(() => {
     return () => window.clearTimeout(feedbackTimer.current);
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  useEscape(!leaving, () => poster ? setPoster('') : onClose());
 
-  const savePoster = () => {
+  const savePoster = async (week: boolean) => {
     window.clearTimeout(feedbackTimer.current);
+    setWeekly(week);
+    setFeedback('creating');
     try {
-      downloadPoster(daily);
-      setFeedback('saved');
+      const { renderWeekPoster, renderDailyPoster } = await import('./weekPoster');
+      const url = week ? await renderWeekPoster(daily)
+        : await renderDailyPoster(daily, archived, summaryOnly ? null : { providers, focusLabels, track });
+      if (!saveRef.current || saveRef.current.closest('[inert]')) {
+        setFeedback(null);
+        return;
+      }
+      // The native WebView has no download handler. Offer the full picture
+      // for a device screenshot instead of claiming a file was written.
+      if (native) {
+        setPoster(url);
+        setFeedback(null);
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `airdesk-${week ? 'week' : 'footprint'}-${daily.date}.png`;
+      link.click();
+      setFeedback('requested');
     } catch {
       setFeedback('error');
     }
     feedbackTimer.current = window.setTimeout(() => setFeedback(null), 2000);
   };
 
+  const posterTitle = weekly ? '七日星图' : archived ? '足迹分享图' : '今日足迹分享图';
+  const previousPoster = useRef(false);
+  useEffect(() => {
+    if (!poster && previousPoster.current) (weekly ? weekRef : saveRef).current?.focus();
+    previousPoster.current = Boolean(poster);
+  }, [poster, weekly]);
+
+  if (poster) return (
+    <div role="dialog" aria-modal="true" aria-label={posterTitle} className="fixed inset-0 z-50 bg-[#091218]">
+      <button autoFocus type="button" aria-label={archived ? '返回足迹' : '返回今日足迹'} onClick={() => setPoster('')}
+        className="flex size-full touch-manipulation items-center justify-center">
+        <img className="max-h-full max-w-full object-contain" alt={posterTitle} src={poster} />
+      </button>
+    </div>
+  );
+
   return (
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
+      ref={sheetRef}
+      className="ad-daily-shade ad-sheet fixed inset-0 z-50 grid place-items-center p-4"
+      inert={leaving}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
       <section
-        role="dialog"
-        aria-modal="true"
+        role={leaving ? undefined : 'dialog'}
+        aria-modal={leaving ? undefined : true}
         aria-labelledby={titleId}
-        className="ad-rise ad-obsidian relative max-h-[calc(100dvh-2rem)] w-full max-w-[392px] overflow-x-hidden overflow-y-auto rounded-[26px] !bg-[#0b0d14]/96 p-5 text-white"
+        data-native={native}
+        className="ad-daily-panel relative max-h-[calc(100dvh-2rem)] w-full max-w-[392px] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[24px] p-5 text-white"
         onKeyDown={(event) => {
-          if (event.key === 'Tab') {
+          if (event.key !== 'Tab') return;
+          const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled');
+          const first = buttons[0], last = buttons[buttons.length - 1];
+          if (event.shiftKey ? event.target === first : event.target === last) {
             event.preventDefault();
-            (event.target === closeRef.current ? saveRef.current : closeRef.current)?.focus();
+            (event.shiftKey ? last : first).focus();
           }
         }}
       >
-        <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(ellipse at 58% -24%, rgba(159,128,163,0.15), transparent 68%)' }} />
-        <div className="relative">
+        <div className="ad-daily-body relative">
           <header className="flex items-start justify-between gap-3">
             <div>
-              <h2 id={titleId} className="text-[19px] font-medium tracking-[0.08em]">今日足迹</h2>
-              <p className="mt-1 font-mono text-[11px] text-white/40">{daily.date.replace(/-/g, ' · ')}</p>
+              <h2 id={titleId} className="text-[19px] font-medium tracking-[0.08em]">{past ? '足迹回看' : archived ? '上次同步' : '今日足迹'}</h2>
+              <p className="mt-1 font-mono text-[11px] text-white/60">{(past ?? daily.date).replace(/-/g, ' · ')}</p>
             </div>
-            <button ref={closeRef} type="button" aria-label="关闭今日足迹" onClick={onClose} className="grid size-8 place-items-center rounded-full text-white/45 transition-colors hover:bg-white/[0.08] hover:text-white">
+            {native && <span className="ad-day-save-note">全屏后截屏保存</span>}
+            {!past && <button type="button" className="ad-summary-mode" aria-pressed={summaryOnly}
+              disabled={feedback === 'creating'} onClick={() => setSummaryOnly(!summaryOnly)}
+              aria-label="仅显示统计，分享图也隐藏曲目、来源和标签" title="仅显示统计，分享图也隐藏曲目、来源和标签">
+              {summaryOnly ? <EyeOff size={16} /> : <Eye size={16} />}
+              <span>仅统计</span>
+            </button>}
+            {initialDate ? <button ref={closeRef} type="button" aria-label="返回月历" onClick={onClose} className="ad-day-calendar">
+              <ChevronLeft aria-hidden size={17} />月历
+            </button> : <button ref={closeRef} type="button" aria-label={archived ? '关闭足迹' : '关闭今日足迹'} onClick={onClose} className="-mr-2 grid size-11 place-items-center rounded-full text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white">
               <X aria-hidden size={16} />
-            </button>
+            </button>}
           </header>
 
-          <div className="mt-5 grid grid-cols-3 gap-2 tabular-nums">
-            {stats.map(({ label, value, unit, caption }) => (
-              <div key={label} className="min-w-0">
-                <p className="text-[11px] tracking-[0.08em] text-white/50">{label}</p>
-                <p className="mt-1.5 text-[26px] font-light leading-none text-white/95">{value} <span className="text-[11px] text-white/55">{unit}</span></p>
-                <p className="mt-1.5 text-[11px] text-white/40">{caption}</p>
-              </div>
+          <div className="ad-daily-totals mt-5 grid grid-cols-3 gap-2 tabular-nums">
+            {stats.map(({ key, label, value, unit, caption }) => (
+              <button key={key} type="button" className="min-w-0 text-left" data-metric={key}
+                aria-pressed={metric === key} onClick={() => setMetric(key)}>
+                <p className="text-[11px] tracking-[0.08em] text-white/50">{notice && key === 'focus' ? '电脑端专注' : label}</p>
+                <p className="mt-1.5 text-[26px] font-light leading-none text-white/95">
+                  {value == null ? '—' : <>{value} <span className="text-[11px] text-white/60">{unit}</span></>}
+                </p>
+                {notice && key === 'focus' ? (
+                  <p role="status" aria-label={`${caption}，${notice.message}`} className="ad-day-sync mt-1.5 truncate text-[11px]">{notice.caption}</p>
+                ) : <p className="mt-1.5 text-[11px] text-white/55">{caption || '\u00a0'}</p>}
+              </button>
             ))}
           </div>
 
-          {track && (
-            <div className="mt-4 rounded-[16px] border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5">
-              <p className="text-[10.5px] tracking-[0.14em] text-white/40">今日单曲循环最多</p>
-              <div className="mt-1 flex items-center justify-between gap-2">
-                <p className="truncate text-[13px] text-white/90" title={[track.title, track.artist].filter(Boolean).join(' · ')}>
-                  《{track.title}》{track.artist && <span className="text-white/45"> · {track.artist}</span>}
-                </p>
-                <span className="shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] tabular-nums text-white/60">{track.count} 次</span>
+          <ActivityWeek daily={daily} metric={metric} selected={selected} select={select} archived={archived} />
+          <div className="ad-daily-details" data-metric={metric}>
+            {past || summaryOnly ? (
+              <div className="ad-week-totals">
+                <h3>七日合计{outside ? ' · 所选日期已超出范围' : ''}</h3>
+                <dl>
+                  {weeklyTotals.map(({ title, count, total, unit }) => (
+                    <div key={title}>
+                      <dt>{title}</dt>
+                      <dd className="ad-mean">{count > 1
+                        ? `${count === 7 ? '' : `${count} 天 · `}日均 ${Math.round(total * 10 / count) / 10}`
+                        : count ? '仅 1 天有记录' : '暂无记录'}</dd>
+                      <dd>{count ? total : '—'} <span>{unit}</span></dd>
+                    </div>
+                  ))}
+                </dl>
+                {!past && <p className="ad-summary-note">卡片和分享图已隐藏曲目、AI 来源和专注标签</p>}
               </div>
-            </div>
-          )}
+            ) : !hasDailyActivity(daily) ? (
+              <p className="ad-day-empty">{archived ? '当天暂无记录' : notice ? `电脑端暂无记录。${notice.message}。` : EMPTY_MESSAGE}</p>
+            ) : metric === 'music' ? (
+              <div className="ad-day-detail ad-day-track" key="music">
+                <h3>{archived ? '单曲循环最多' : '今日单曲循环最多'}</h3>
+                {track ? <>
+                  <div className="ad-top-track">
+                    <CoverStamp large standalone={!sameTrack} src={sameTrack ? media.coverDataUrl : undefined}
+                      track={`${track.title}|${track.artist}`} />
+                    <div>
+                      <p title={track.title}>{track.title}</p>
+                      {track.artist && <span className="truncate">{track.artist}</span>}
+                    </div>
+                    <strong>{track.count} 次</strong>
+                  </div>
+                  {sameTrack && onOpenMusic && (
+                    <button className="ad-day-song" type="button" onClick={onOpenMusic}>
+                      {media.isPlaying ? '正在播放' : '已暂停'} · 打开音乐<ChevronRight size={15} />
+                    </button>
+                  )}
+                </> : <p className="ad-day-empty">还没有单曲记录</p>}
+              </div>
+            ) : (
+              <div className="ad-day-detail" key={metric}>
+                <h3>{metric === 'focus' ? '专注任务' : 'AI 来源'}
+                  {metric === 'focus' && canPick && focusLabels.some(([label]) => labelKind(label) === 'work') &&
+                    <span>轻点准备下一轮</span>}
+                </h3>
+                {metric === 'focus' ? (
+                  <DailyRows rows={focusLabels} unit="分钟" total={daily.focusMinutes} onPick={canPick ? onPrepare : undefined} />
+                ) : (
+                  <DailyRows rows={providerRows} unit="次" total={daily.aiCompleted} />
+                )}
+              </div>
+            )}
 
-          {providers.length > 0 && (
-            <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-white/55">
-              {providers.map((provider, index) => <span key={index} className="rounded-full bg-white/[0.05] px-2 py-0.5">{provider}</span>)}
-            </div>
-          )}
-          {focusLabels.length > 0 && (
-            <div role="group" aria-label="专注标签" className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-white/55">
-              {focusLabels.map(([label, minutes]) => (
-                <span key={label} title={`${label} ${minutes}m`} className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-white/[0.05] px-2 py-0.5">
-                  <span className="truncate">{label}</span>
-                  <span className="shrink-0 tabular-nums">{minutes}m</span>
-                </span>
-              ))}
-            </div>
-          )}
-          {!hasDailyActivity(daily) && daily.listeningMinutes === 0 && <p className="mt-4 text-[12px] leading-relaxed text-white/45">{EMPTY_MESSAGE}</p>}
-
-          <footer className="mt-5">
-            <button ref={saveRef} type="button" onClick={savePoster} className="flex w-full items-center justify-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.07] px-4 py-2.5 text-[12px] text-white/85 transition-colors hover:bg-white/[0.12]">
-              <Download aria-hidden size={15} />
-              <span aria-live="polite">{feedback === 'saved' ? '已保存卡片 PNG' : feedback === 'error' ? '保存失败，点击重试' : '保存分享卡片'}</span>
-            </button>
-          </footer>
+            <footer className="ad-footprint-share mt-5">
+              {past ? <button ref={saveRef} type="button" onClick={() => select(null)}>
+                {archived ? `回到 ${daily.date.slice(5).replace('-', '/')}` : '回到今天'}<ArrowRight size={15} />
+              </button> : <button ref={saveRef} type="button" onClick={() => savePoster(false)} disabled={feedback === 'creating'}>
+                {native ? <ImageIcon aria-hidden size={15} /> : <Download aria-hidden size={15} />}
+                {!native && '保存'}{archived ? '当日卡片' : '今日卡片'}
+              </button>}
+              <button ref={weekRef} type="button" onClick={() => savePoster(true)} disabled={feedback === 'creating'}>
+                <Orbit aria-hidden size={16} />
+                {native ? '七日星图' : '保存七日星图'}
+              </button>
+              {(feedback || native) && (
+                <p role="status" data-tip={!feedback}>{feedback === 'creating' ? '生成中…' : feedback === 'requested' ? '已请求下载 PNG'
+                  : feedback === 'error' ? '生成失败，请重试' : '全屏查看 · 截屏保存，轻点返回'}</p>
+              )}
+            </footer>
+          </div>
         </div>
       </section>
     </div>

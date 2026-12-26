@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@import "./components/dock.css";
+@import "./assets/verse/ink/ink.css";
 
 /* ─────────────────────────────────────────────────────────────
    AirDesk · 静谧流体风  — design tokens
@@ -33,6 +35,9 @@
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
+  button:disabled {
+    cursor: default;
+  }
   button:focus-visible,
   input:focus-visible {
     outline: 1px solid rgba(255, 255, 255, 0.35);
@@ -63,21 +68,6 @@
       inset 0 1px 0 rgba(255, 255, 255, 0.1),
       0 18px 50px -18px rgba(0, 0, 0, 0.85),
       0 2px 10px -4px rgba(0, 0, 0, 0.6);
-  }
-
-  .ad-eco .ad-glass,
-  .ad-eco .ad-obsidian {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .ad-eco .ad-glass { background: rgba(12, 14, 20, 0.92); }
-  .ad-eco .ad-obsidian { background: rgba(10, 12, 17, 0.96); }
-
-  .ad-eco .ad-drift-a,
-  .ad-eco .ad-drift-b,
-  .ad-eco .ad-drift-c {
-    animation: none;
   }
 
   /* Soft silver-white vertical sheen for clock digits */
@@ -176,6 +166,7 @@
 .ad-drift-a { animation: ad-drift-a 42s ease-in-out infinite alternate; }
 .ad-drift-b { animation: ad-drift-b 53s ease-in-out infinite alternate; }
 .ad-drift-c { animation: ad-drift-c 61s ease-in-out infinite alternate; }
+[data-ambient-direct=true] canvas { transition: none; }
 
 @keyframes ad-colon {
   0%, 100% { opacity: 0.9; }
@@ -222,12 +213,6 @@
 }
 .ad-think { animation: ad-think 1.4s ease-in-out infinite; }
 
-@keyframes ad-eq {
-  0%, 100% { transform: scaleY(0.3); }
-  50% { transform: scaleY(1); }
-}
-.ad-eq { animation: ad-eq 1.1s ease-in-out infinite; transform-origin: bottom; }
-
 @keyframes ad-shimmer {
   0% { background-position: 120% 0; }
   100% { background-position: -20% 0; }
@@ -242,19 +227,137 @@
   from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
-.ad-rise { animation: ad-rise 480ms var(--ease-spring) both; }
+.ad-rise { animation: ad-rise 260ms var(--ease-spring) both; }
 
+.ad-scene-key {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-width: 76px; height: 44px; border-radius: 12px;
+  color: color-mix(in srgb, var(--scene-light) 52%, white);
+  font-size: 13px; letter-spacing: .04em;
+  text-shadow: 0 1px 5px #0009;
+}
+.ad-clock-scene-key {
+  position: absolute; z-index: 2; right: 16px; top: max(16px,env(safe-area-inset-top));
+  padding: 0 8px;
+}
+main[data-trying] .ad-scene-key { visibility: hidden; }
+.ad-scene-key[aria-expanded=true], .ad-scene-key:active { background: #ffffff12; }
+@media (hover: hover) {
+  .ad-scene-key:hover { background: #ffffff10; }
+}
+@media (max-width: 539px), (max-height: 430px) {
+  :is(.ad-music-style, .ad-clock-scene-key) { min-width: 44px; }
+  :is(.ad-music-style, .ad-clock-scene-key) span { display: none; }
+  .ad-clock-scene-key { right: 12px; top: max(8px, env(safe-area-inset-top)); }
+}
+/* The longest name (蓝调末班车) needs more room than the alert's side
+   gutter. Leave the task readable and keep the scene button in place. */
+@media (min-width: 540px) and (max-width: 719px) {
+  main[data-view=clock]:has(.ad-island-capsule:enabled) .ad-clock-scene-key {
+    min-width: 44px;
+  }
+  main[data-view=clock]:has(.ad-island-capsule:enabled) .ad-clock-scene-key span { display: none; }
+}
+main[data-view=clock] .ad-island-capsule { max-width: calc(100vw - 152px); }
 @keyframes ad-drop {
   from { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.96); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
-.ad-drop { animation: ad-drop 520ms var(--ease-spring) both; transform-origin: top center; }
+.ad-drop { animation: ad-drop 280ms var(--ease-spring) both; transform-origin: top center; }
 
-@keyframes ad-indeterminate {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(260%); }
+.ad-view-layer {
+  transition: opacity 580ms cubic-bezier(.36, 0, .22, 1);
 }
-.ad-indeterminate { animation: ad-indeterminate 1.8s var(--ease-spring) infinite; }
+/* Music and its ambient colour sit together, behind both opaque scenes. */
+.ad-view-layer[data-page=music] { z-index: 9; }
+.ad-view-layer[aria-hidden="true"] {
+  pointer-events: none;
+  opacity: 0;
+  transition-duration: 410ms;
+}
+.ad-view-layer:is([aria-hidden="true"], [data-covered]) *,
+[data-ambient-paused="true"] > * {
+  animation-play-state: paused;
+}
+/* Only the panel or a dock that would overlap the controls takes their place.
+   Keep the space so the verse, sleeve and playhead don't move. */
+main:not([data-trying]):has(.ad-dock:not([inert])) .ad-music-shell:not([data-shared-transport]) .ad-music-controls {
+  opacity: 0;
+  transition-duration: 90ms;
+  transition-delay: 0s;
+}
+/* A full sheet often cuts through the clock or a line of lyrics. Keep the
+   scenery and ambient light, but let the sheet have the type to itself.
+   The compact dock alone still leaves the current page readable. */
+main:not([data-trying]):has(.ad-dock[data-open-panel]) .ad-view-layer [data-page-copy],
+main:not([data-trying]) > [inert] > .ad-view-layer [data-page-copy],
+.ad-view-layer[aria-hidden=true] [data-page-copy] {
+  opacity: 0;
+}
+.ad-sheet[inert] { pointer-events: none; opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .ad-music-controls { transition: opacity 135ms 65ms ease-out; }
+  /* Keep only the visible clock face on its layer. Dropping its glyphs
+     at zero opacity makes the first return repaint them mid-transition. */
+  .ad-view-layer[data-page=clock][aria-hidden=false] .ad-burn { will-change: opacity; }
+  .ad-view-layer [data-page-copy] { transition: opacity 190ms ease-out; }
+  .ad-view-layer[inert] [data-page-copy] { transition: opacity 110ms ease-in-out; }
+  /* Match the first mount in ViewLayer. Leave an outgoing face free to
+     reverse mid-fade when moving quickly between two pages. */
+  main[data-manual-switch=true] .ad-view-layer[aria-hidden=false]:not([inert]) [data-page-copy],
+  main[data-trying] .ad-view-layer[aria-hidden=false] [data-page-copy] {
+    transition: opacity 155ms cubic-bezier(.21,.8,.39,1) 48ms;
+  }
+}
+[data-manual-switch="true"] .ad-view-layer {
+  transition-duration: 280ms;
+}
+[data-manual-switch="true"] .ad-view-layer[aria-hidden="true"] {
+  transition-duration: 190ms;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* The player and its ambient light read as one image. Let the opaque
+     scene above do the blending, otherwise the light shows through twice. */
+  main[data-view=music] .ad-view-layer[data-page=music] {
+    transition-duration: 0s;
+  }
+  main:not([data-view=music]) .ad-view-layer[data-page=music] {
+    transition: opacity 0s linear 580ms;
+  }
+  main:not([data-view=music])[data-manual-switch=true] .ad-view-layer[data-page=music] {
+    transition-delay: 280ms;
+  }
+  /* Let the upper canvas cover the last clock frame before retiring it.
+     The clock is inert and stops drawing as soon as the switch starts. */
+  main[data-view=focus] .ad-view-layer[data-page=clock][aria-hidden=true] {
+    transition: opacity 0s linear 580ms;
+  }
+  main[data-view=focus][data-manual-switch=true] .ad-view-layer[data-page=clock][aria-hidden=true] {
+    transition-delay: 280ms;
+  }
+  main[data-view=clock][data-manual-switch=true] .ad-view-layer[data-page=clock] {
+    transition-duration: 180ms;
+  }
+  main[data-view=clock] .ad-view-layer[data-page=focus] {
+    transition-delay: 86ms;
+  }
+}
+
+:where(.ad-quickbar, .ad-obsidian, .ad-music-shell) button:enabled:active {
+  scale: 0.96;
+  transition-duration: 90ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-view-layer, .ad-island-capsule, .ad-quickbar *, .ad-obsidian button, .ad-music-shell button {
+    transition: none !important;
+    scale: none !important;
+  }
+  .ad-cover-drag { transform: none !important; transition: none !important; }
+  .ad-drop, .ad-rise, .ad-heart-pop, .ad-calm-marquee, .ad-halo, .ad-aura, .ad-breathe-dot, .ad-think {
+    animation: none !important;
+  }
+}
 
 @keyframes ad-line-swell {
   0% { opacity: 0.48; transform: scale(1); }
@@ -287,12 +390,16 @@
   .ad-cover-feedback { animation-name: ad-focus-toast; }
 }
 
-@keyframes ad-lyric-active {
-  0% { opacity: 0.72; }
-  40% { opacity: 1; }
-  100% { opacity: 1; }
+@font-face {
+  font-family: "AirDesk Verse";
+  src: url('./assets/verse/AirDeskVerse.woff2') format('woff2');
+  font-display: swap;
 }
-.ad-lyric-active { animation: ad-lyric-active 460ms var(--ease-spring) both; }
+.ad-music-shell[data-verse=true] :is(.ad-stage-current, .ad-stage-next, .ad-lyric-text, .ad-listening-title, .ad-reader-line > span, .ad-plain-lyrics > div > :first-child) {
+  font-family: "AirDesk Verse", "AirDesk Ink", var(--font-sans);
+  font-weight: 400;
+  font-synthesis: none;
+}
 
 @keyframes ad-cover-tide {
   0%, 100% { opacity: 0.36; transform: scale(1); }
@@ -301,91 +408,210 @@
 .ad-cover-tide {
   animation: ad-cover-tide 10s ease-in-out infinite;
 }
-.ad-eco .ad-cover-tide {
-  animation: none;
-  opacity: 0.38;
+
+.ad-music-shell {
+  /* Share the clock's UI face. Starting a second system fallback chain
+     during the first page turn stalls layout on mixed Chinese/Latin text. */
+  --ad-translation: clamp(14px, 1.55vw, 21px);
+  --album-accent: rgb(var(--ad-cover-tint, 190,203,218));
+  --album-paper: color-mix(in srgb, #fffcf5 64%, var(--album-accent));
+  --lyric-ink: color-mix(in srgb, #fffcf6 81%, var(--album-accent));
+  --lyric-near: color-mix(in srgb, #dde2ec 75%, var(--album-accent));
+  --lyric-sub: color-mix(in srgb, var(--lyric-ink) 76%, transparent);
+  --music-muted: color-mix(in srgb, var(--lyric-near) 78%, transparent);
+}
+.ad-music-shell[data-sheet=true] {
+  background: url('./assets/looks/fiber.webp'), linear-gradient(135deg, #151c2430, #080d1894);
+}
+.ad-track-title {
+  color: var(--lyric-ink);
+  font-weight: 500;
+  font-size: clamp(19px, 2.25vw, 26px);
+  letter-spacing: .012em;
+  line-height: 1.24;
+}
+.ad-track-info:has(.ad-open-sleeve) { min-width: 44px; }
+.ad-open-sleeve {
+  display: block;
+  min-width: 44px;
+  max-width: 100%;
+  text-align: inherit;
+  position: relative;
+  border-radius: 6px;
+}
+.ad-open-sleeve::before,
+.ad-music-shell [data-music-menu=source] > button::before {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto;
+  height: max(100%, 44px);
+  transform: translateY(-50%);
+}
+.ad-music-shell .ad-open-sleeve:enabled:active { scale: none; opacity: .75; }
+.ad-sleeve-key {
+  display: grid;
+  place-items: center;
+  color: var(--music-muted);
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+}
+@media (orientation: portrait) {
+  .ad-sleeve-key { width: 44px; height: 44px; }
+}
+.ad-track-credit { margin-top: .32em; }
+.ad-track-artist {
+  font-size: clamp(14px, 1.55vw, 18px);
+  color: var(--lyric-sub);
+  line-height: 1.38;
+}
+.ad-playback-time {
+  line-height: 1.35;
+  font-size: clamp(12px, 1.38vw, 16px);
+  color: var(--music-muted);
+  letter-spacing: .045em;
+}
+.ad-playback-time > :first-child { color: var(--lyric-sub); }
+@media (orientation: portrait) {
+  .ad-music-shell { --ad-translation: clamp(14px, 2.38vw, 19px); }
+  .ad-track-title { font-size: clamp(18px, 3.3vw, 24px); }
+  .ad-track-artist { font-size: clamp(14px, 2.35vw, 17px); }
+}
+.ad-track-fill {
+  /* Use the same interpolation as the cover swatches, including the first
+     frame before the cover has decoded. */
+  background-image: linear-gradient(90deg in srgb, var(--album-accent), var(--album-paper));
 }
 
-@keyframes ad-progress-flow {
-  0% { transform: translate3d(-110%, 0, 0); opacity: 0; }
-  14% { opacity: 1; }
-  84% { opacity: 1; }
-  100% { transform: translate3d(240%, 0, 0); opacity: 0; }
+.ad-etching, .ad-etching canvas { width: 100%; height: 100%; }
+.ad-etching-still {
+  background: url('./assets/space/solstice.webp') center / 85% no-repeat,
+    #0d1422 url('./assets/space/dust.webp') center / cover;
+  background-blend-mode: screen, normal;
 }
-.ad-progress-flow {
-  animation: ad-progress-flow 1.85s cubic-bezier(0.35, 0, 0.25, 1) infinite;
+@keyframes ad-lyric-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
 }
-@keyframes ad-step-pulse {
-  0%, 100% { opacity: 0.28; }
-  50% { opacity: 0.68; }
+.ad-lyric-sheet { contain: layout paint; }
+.ad-lyric-sheet [data-jump] > .ad-lyric-line { transition-property: opacity !important; }
+.ad-lyric-text .ad-verse-word { display: inline-block; white-space: nowrap; }
+/* On a touch display, compositing the entire masked sheet produces two
+   stalls during a skip. Keep the staggered per-line motion instead. */
+@media (prefers-reduced-motion: no-preference) and (pointer: fine) {
+  .ad-lyric-sheet { animation: ad-lyric-in 420ms var(--ease-spring); }
 }
-.ad-step-pulse {
-  animation: ad-step-pulse 2.2s ease-in-out infinite;
-}
-@keyframes ad-step-pulse-quiet {
-  0%, 100% { opacity: 0.2; }
-  50% { opacity: 0.46; }
-}
-.ad-step-pulse-quiet {
-  animation: ad-step-pulse-quiet 3.4s ease-in-out infinite;
-}
-
-/* ── Poetic loose lyrics page ─────────────────────────────
-   Fixed font-size and weight; hierarchy comes from opacity, scale, and a small nudge,
-   so changing lines never reflows the layout.
-   Breathing space: ordinary gaps 14–30px (portrait 12–24px);
-   interludes (> 4.5s) become 38–48px (portrait 30–38px) of quiet, empty space. */
+/* Keep each pair of lines aligned to the same edge as it moves into focus. */
 .ad-lyric-line {
-  --ad-lyric-nudge: 6px;
-  padding-top: 6px;
-  padding-bottom: calc(14px + 16px * var(--breath, 0.5));
-  will-change: transform, opacity;
+  transform: translateY(var(--ad-lyric-scroll, 0px));
+  padding-top: 5px;
+  padding-bottom: calc(14px + 8px * var(--breath, 0.5));
 }
 .ad-lyric-line.is-interlude {
-  padding-bottom: calc(38px + 10px * var(--rest, 0));
+  padding-bottom: calc(26px + 10px * var(--rest, 0));
 }
 .ad-lyric-text {
-  font-weight: 500;
-  transform-origin: left center;
-  line-height: 1.38;
-  letter-spacing: 0.02em;
-  text-wrap: balance;
-  font-variation-settings: normal;
-  font-feature-settings: "palt" 1;
-  line-break: strict;
-  /* duration is set inline: 560ms by default, 600ms ink-dry release on the just-finished line */
-  transition-property: transform, color, text-shadow;
+  font-size: clamp(23px, 3.06vw, 42px);
+  letter-spacing: .018em;
+  font-weight: 400;
+  line-height: 1.3;
+  padding-inline: .07em .13em;
+  transform-origin: left 70%;
+  transition-property: color, transform;
   transition-duration: 560ms;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
-.ad-lyric-serif {
-  font-family: "Songti SC", "Noto Serif SC", "STSong", "Source Han Serif SC", Georgia, serif;
-  font-weight: 300;
-  line-height: 1.45;
-  letter-spacing: 0.03em;
+.ad-music-shell[data-rhythm=true] .ad-lyric-text:not(.ad-lyric-active) { transform: scale(.91); }
+.ad-lyric-translation {
+  font-size: var(--ad-translation);
+  line-height: 1.42;
+  margin-top: .34em;
+  padding-left: .1em;
+  letter-spacing: .015em;
+}
+.ad-lyric-text, .ad-lyric-translation {
+  overflow-wrap: anywhere;
   text-wrap: balance;
-  font-feature-settings: "palt" 1;
   line-break: strict;
 }
 @media (orientation: portrait) {
-  .ad-lyric-line {
-    --ad-lyric-nudge: 4px;
-    padding-top: 5px;
-    padding-bottom: calc(12px + 12px * var(--breath, 0.5));
+  .ad-lyric-text { font-size: clamp(20px, 3.9vw, 34px); }
+  .ad-lyric-line { padding-bottom: calc(12px + 6px * var(--breath, 0.5)); }
+  .ad-lyric-line.is-interlude { padding-bottom: calc(21px + 8px * var(--rest, 0)); }
+}
+[data-sheet=true] .ad-music-controls > div:nth-child(2) { gap: clamp(2px, 4vw - 23px, 19px); }
+@media (orientation: landscape) and (min-height: 530px) and (min-width: 800px) {
+  /* Reserve the expanded dock's edge even before it opens. The credits
+     take two lines, including when only the artist needs truncating. */
+  [data-sheet=true] .ad-music-left { padding-bottom: 16px; }
+  [data-sheet=true] .ad-music-cover-row { max-width: clamp(266px, 45dvh, 360px); }
+  [data-sheet=true] .ad-music-cover-wrap { max-width: min(100%, 42dvh, 100dvh - 358px); }
+  [data-sheet=true] .ad-play-toggle { width: clamp(56px, 8.6dvh, 64px); height: auto; aspect-ratio: 1; }
+  [data-sheet=true] .ad-music-controls > div:nth-child(2) { gap: clamp(3px, 10dvh - 54px, 19px); }
+  [data-sheet=true] .ad-music-meta {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto 24px;
+    min-height: calc(2.48em + 29px);
+    font-size: clamp(19px, 2.25vw, 26px);
+    align-items: center;
+    align-content: center;
+    gap: 5px 8px;
+    margin-top: 2dvh;
   }
-  .ad-lyric-line.is-interlude {
-    padding-bottom: calc(30px + 8px * var(--rest, 0));
+  [data-sheet=true] .ad-track-info { display: contents; }
+  [data-sheet=true] :is(.ad-track-title, .ad-open-sleeve) { grid-column: 1 / -1; align-self: end; }
+  [data-sheet=true] .ad-track-credit { margin: 0; }
+  [data-sheet=true] [data-music-menu=source] { max-width: min(18vw, 120px); margin: -10px 0; }
+  [data-sheet=true] .ad-music-scrubber { margin-top: 23px; }
+}
+@media (orientation: portrait) and (min-width: 540px) {
+  [data-sheet=true] .ad-music-left { width: max(220px, 41%); }
+  [data-sheet=true] .ad-music-controls > div { min-width: 44px; }
+  [data-sheet=true] .ad-music-controls > div:nth-child(2) { gap: clamp(0px, 5vw - 31px, 13px); }
+  [data-sheet=true] .ad-music-controls button { min-width: 44px; min-height: 44px; }
+  [data-sheet=true] .ad-play-toggle { width: clamp(48px, 7vw, 60px); height: auto; aspect-ratio: 1; }
+  [data-sheet=true] .ad-lyric-text { font-size: clamp(20px, 3.72vw, 34px); }
+  [data-sheet=true] .ad-lyric-line:not(.is-interlude) { padding-bottom: calc(1.7dvh + 6px * var(--breath, .5)); }
+}
+@media (orientation: portrait) and (min-width: 540px),
+       (orientation: landscape) and (min-height: 530px) and (min-width: 800px) {
+  [data-sheet=true] .ad-track-title {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+    line-break: strict;
   }
+  [data-sheet=true] .ad-track-artist { min-height: 1.38em; }
+}
+/* A narrow album column on a tall tablet can give the artist a full line.
+   Keep the source and the local weather together below the transport. */
+@media (orientation: portrait) and (min-width: 540px) {
+  [data-sheet=true] .ad-music-cover-row {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+  }
+  [data-sheet=true] .ad-music-meta { display: contents; }
+  [data-sheet=true] :is(.ad-music-cover-wrap, .ad-track-info, .ad-music-scrubber, .ad-music-controls) { grid-column: 1 / -1; }
+  [data-sheet=true] .ad-music-cover-wrap { max-width: min(100%, 100dvh - 350px); }
+  [data-sheet=true] .ad-track-info {
+    display: flex; flex-direction: column; justify-content: center; margin-top: 2dvh;
+    min-height: calc(clamp(18px, 3.3vw, 24px) * 2.48 + clamp(14px, 2.35vw, 17px) * 1.38 + .36em);
+  }
+  [data-sheet=true] .ad-track-credit { margin-top: .36em; }
+  [data-sheet=true] .ad-music-scrubber { margin-top: 2.2dvh; }
+  [data-sheet=true] .ad-music-controls { margin-top: 1.65dvh; }
+  [data-sheet=true] [data-music-menu=source] { order: 1; margin: 1.1dvh 0 0; max-width: 21vw; }
+  [data-sheet=true] .ad-music-weather {
+    order: 2; grid-column: 2; margin: 1.1dvh 0 0 8px; justify-content: end; text-align: right;
+    font-size: clamp(12px, 1.9vw, 15px); color: var(--music-muted);
+  }
+  [data-sheet=true] .ad-music-weather span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ad-lyric-line,
   .ad-lyric-text,
-  .ad-lyric-serif {
+  .ad-lyric-translation {
     transition: none !important;
-  }
-  .ad-lyric-active {
-    animation: none;
   }
 }
 
@@ -399,30 +625,6 @@
 /* ── Focus page chrome — scene-linked micro-motion ────────────
    Opacity / transform only: slow amplitudes, no strobing, and every
    one of them is switched off under prefers-reduced-motion. */
-@keyframes ad-fd-colon {
-  0%, 100% { opacity: 0.92; }
-  50% { opacity: 0.5; }
-}
-.ad-fd-colon { animation: ad-fd-colon 2.8s ease-in-out infinite; }
-
-@keyframes ad-fd-edge {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-.ad-fd-edge { animation: ad-fd-edge 3.8s ease-in-out infinite; }
-
-@keyframes ad-fd-travel {
-  0%, 100% { background-position: 50% -120%; }
-  50% { background-position: 50% 220%; }
-}
-.ad-fd-travel { animation: ad-fd-travel 9s ease-in-out infinite; }
-
-@keyframes ad-fd-soft {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 1; }
-}
-.ad-fd-soft { animation: ad-fd-soft 4.2s ease-in-out infinite; }
-
 @keyframes ad-fd-settle {
   0% { opacity: 0.45; transform: translate3d(0, 1.5px, 0); }
   100% { opacity: 1; transform: none; }
@@ -430,10 +632,6 @@
 .ad-fd-settle { animation: ad-fd-settle 1200ms var(--ease-spring) both; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ad-fd-colon,
-  .ad-fd-edge,
-  .ad-fd-travel,
-  .ad-fd-soft,
   .ad-fd-settle {
     animation: none;
   }
@@ -443,51 +641,60 @@
   .ad-drift-a,
   .ad-drift-b,
   .ad-drift-c,
+  .ad-colon,
   .ad-burn,
   .ad-shimmer,
-  .ad-indeterminate,
   .ad-cover-tide,
-  .ad-progress-flow,
-  .ad-step-pulse,
-  .ad-step-pulse-quiet,
-  .ad-line-swell,
-  .ad-eq {
+  .ad-line-swell {
     animation: none;
   }
 }
 
-/* Two-row QuickBar on narrow portrait viewports where 4 view tabs + 7 actions cannot fit in one row (MatePad portrait is >= 613px). */
-@media (max-width: 599px) and (orientation: portrait) {
-  .ad-quickbar {
-    display: grid;
-    width: min(calc(100vw - 20px), 360px);
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    justify-items: center;
-    border-radius: 24px;
-  }
+.ad-island-panel, .ad-dock-panel, .ad-audio-outputs, .ad-sources {
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff38 transparent;
+}
+[inert] > .ad-island-slot { visibility: hidden; }
 
-  .ad-quickbar-connection {
-    grid-column: span 1;
-    padding-inline: 4px;
-    gap: 4px;
-  }
-
-  .ad-quickbar-views {
-    grid-column: span 6;
-  }
-
-  .ad-quickbar-divider,
-  .ad-quickbar-demo-label {
-    display: none;
-  }
-
-  .ad-quickbar > button {
-    width: 100%;
-    padding-inline: 0;
+.ad-music-back {
+  min-height: 46px;
+  min-width: 54px;
+  align-items: flex-start;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.ad-music-back .ad-corner-line {
+  color: #e4edfbd1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: -3px;
+  letter-spacing: .09em;
+}
+.ad-music-back:active .ad-corner-line { color: white; }
+.ad-pull-word { display: none; }
+.ad-music-shell:has([data-pulling=ready]) .ad-corner-line {
+  color: var(--album-paper);
+  white-space: nowrap;
+  letter-spacing: 0;
+  gap: 0;
+}
+.ad-music-shell:has([data-pulling=ready]) .ad-pull-word { display: inline; }
+.ad-music-shell:has([data-pulling=ready]) .ad-corner-line svg { display: none; }
+@media (max-width: 359px) and (orientation: portrait) {
+  .ad-pull-word > span, .ad-music-shell:has([data-pulling=ready]) .ad-back-target { display: none; }
+  .ad-pull-word::after { content: '返回'; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ad-view-layer[aria-hidden=false] .ad-music-cover-wrap:not([data-pulling]) {
+    transition: transform 240ms cubic-bezier(.18,.8,.22,1);
   }
 }
+@media (prefers-reduced-motion: reduce) {
+  .ad-music-cover-wrap[data-pulling] { transform: none !important; }
+}
 
-/* Phone-only layouts: neither query matches the MatePad in either orientation. */
+/* Keep narrow portrait controls separate from both MatePad layouts. */
 @media (max-width: 539px) and (orientation: portrait) {
 
   .ad-music-shell {
@@ -533,6 +740,15 @@
     margin-top: 8px;
   }
 
+  /* Grow the touch surface without enlarging the transport icons or
+     letting the two outer buttons push the play button off centre. */
+  .ad-music-controls > div { min-width: 44px; }
+  .ad-music-controls > div > button,
+  .ad-music-controls [data-music-menu=volume] > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .ad-music-right {
     flex: 1;
     min-height: 0;
@@ -544,17 +760,23 @@
     margin-top: 8px;
   }
 
-  .ad-island-capsule {
-    --ad-island-gutter: 116px;
-    max-width: calc(100vw - 116px) !important;
-  }
 
-  .ad-sys-vram {
-    display: none;
-  }
+  .ad-island-slot { padding-top: 9px; }
+  .ad-island-capsule { --ad-island-gutter: 152px; }
+  .ad-island-content { padding-inline: 10px; }
+  .ad-island-content > span:first-child { gap: 6px; }
+  .ad-island-extra { display: none; }
+  .ad-music-clock { left: 11px; top: 15px; }
+  .ad-music-clock > .ad-corner-time { font-size: 20px; }
+  .ad-music-clock:not(button) > .ad-corner-line { font-size: 9px; letter-spacing: 0; }
+  .ad-lyrics-tools { right: 12px; top: 13px; }
+
 }
 
 @media (max-height: 430px) and (orientation: landscape) {
+  .ad-island-slot { padding-top: 6px; }
+  .ad-island-capsule { max-height: 44px; }
+  .ad-island-panel { max-height: calc(100dvh - 72px); }
   .ad-music-shell {
     padding-top: 52px;
     padding-bottom: 40px;
@@ -562,7 +784,7 @@
 
   .ad-music-cover-wrap {
     /* Reserve vertical room for metadata, scrubber and playback controls. */
-    max-width: min(210px, 52vh, max(48px, calc(100dvh - 246px)));
+    max-width: min(210px, 52vh, max(48px, calc(100dvh - 262px)));
   }
 
   .ad-music-meta,
@@ -571,7 +793,22 @@
     margin-top: 6px;
   }
 
-  .ad-audio-outputs {
-    max-height: min(210px, max(72px, calc(100dvh - 178px)));
+  .ad-music-controls > div:nth-child(2) { gap: 4px; }
+  .ad-music-shell[data-sheet=true] { padding: 55px 4vw; }
+  [data-sheet=true] .ad-music-left { width: max(235px, 44%); }
+  [data-sheet=true] .ad-music-cover-row {
+    display: grid; align-items: center; gap: 0 12px;
+    grid-template-columns: min(17vw, 100dvh - 226px) minmax(0, 1fr);
   }
+  [data-sheet=true] .ad-music-cover-wrap { max-width: none; }
+  [data-sheet=true] .ad-music-meta {
+    flex-direction: column; align-items: start; min-width: 0; margin: 0; gap: 2px;
+  }
+  [data-sheet=true] .ad-track-info { width: 100%; }
+  [data-sheet=true] .ad-track-title { font-size: 16px; }
+  [data-sheet=true] .ad-music-controls,
+  [data-sheet=true] .ad-music-scrubber { grid-column: 1 / -1; }
+  [data-sheet=true] .ad-music-controls > div { width: auto; gap: 0; }
+  [data-sheet=true] .ad-music-controls button { width: 44px; height: 44px; }
+  [data-sheet=true] .ad-music-controls > div > button { min-width: 44px; }
 }

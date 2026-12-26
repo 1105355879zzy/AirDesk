@@ -1,224 +1,188 @@
-/**
- * Focus page — control chrome.
- *
- * One set of buttons, one rail vocabulary, two finishes:
- *
- *   eclipse  machine-labelled, amber on stone: square tick pixels, a square
- *            cursor with a hairline ring, underlines that read like engraved
- *            panel etchings, tiny square separators.
- *   sea      museum-light: hairline ticks, a round cursor, short centred
- *            light-lines under the primary action, hairline rules.
- *
- * Every class string below is written out in full so Tailwind can see it.
- */
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeftRight, ArrowRight, Check, ChevronRight, Coffee, History, Images, Pause, Play, Plus, RotateCcw, Square, X } from 'lucide-react';
+import SongLink, { type SongControl } from '../SongLink';
+import type { MediaState } from '../../types/airdesk';
+import { workPresetFor } from '../../hooks/focusJournal';
+import { canExtend, finishLabel, formatWorkTime, startBreak, type UsePomodoroResult } from '../../hooks/usePomodoro';
+import { useEscape } from '../../hooks/useEscape';
 import type { FocusSceneId } from './types';
-import { SCENES, sceneReady } from './scenes';
+import { sceneDef } from './scenes';
 
-type Kind = 'plain' | 'strong';
-
-const BTN: Record<FocusSceneId, Record<Kind, string> & { base: string }> = {
-  eclipse: {
-    base: 'group relative min-h-[44px] shrink-0 px-3 text-[12px] tracking-[0.34em] transition-colors duration-300 disabled:cursor-not-allowed disabled:opacity-25',
-    plain: 'text-[rgba(204,176,146,0.6)] hover:text-[rgba(255,214,164,0.95)]',
-    strong: 'text-[rgba(246,206,164,0.92)] hover:text-[rgba(255,238,212,1)]',
-  },
-  sea: {
-    base: 'group relative min-h-[44px] shrink-0 px-3 text-[12px] tracking-[0.3em] transition-colors duration-300 disabled:cursor-not-allowed disabled:opacity-25',
-    plain: 'text-[rgba(255,255,255,0.52)] hover:text-[rgba(255,255,255,0.86)]',
-    strong: 'text-[rgba(255,255,255,0.92)] hover:text-white',
-  },
-};
-
-/** Text tones for the readout column, so the copy belongs to the scene too. */
-export const TEXT: Record<
-  FocusSceneId,
-  { label: string; state: string; today: string; ambient: string; music: string; musicOn: string }
-> = {
-  eclipse: {
-    label: 'text-[rgba(216,192,168,0.66)] hover:text-[rgba(255,214,164,0.95)]',
-    state: 'text-[rgba(255,214,164,0.88)]',
-    today: 'text-[rgba(214,190,166,0.46)]',
-    ambient: 'text-[rgba(240,182,124,0.48)]',
-    // the song line belongs to the same warm-umber family as the rest of the
-    // eclipse copy — never the cold white of the sea finish
-    music: 'text-[rgba(212,184,152,0.5)] hover:text-[rgba(255,216,170,0.94)]',
-    musicOn: 'text-[rgba(250,208,158,0.72)]',
-  },
-  sea: {
-    label: 'text-white/60 hover:text-white/85',
-    state: 'text-white/78',
-    today: 'text-white/48',
-    ambient: 'text-white/42',
-    music: 'text-white/45 hover:text-white/70',
-    musicOn: 'text-white/60',
-  },
-};
-
-interface UnderlineProps {
-  scene: FocusSceneId;
-  variant: 'solid' | 'dashed';
-  pulse?: boolean;
-}
-
-function Underline({ scene, variant, pulse }: UnderlineProps) {
-  const common = 'pointer-events-none absolute bottom-[9px] h-px';
-  if (scene === 'eclipse') {
-    const style =
-      variant === 'dashed'
-        ? {
-            backgroundImage:
-              'repeating-linear-gradient(90deg, rgba(240,164,74,0.6) 0 2px, rgba(240,164,74,0) 2px 5px)',
-          }
-        : {
-            background:
-              'linear-gradient(90deg, rgba(240,164,74,0.16) 0%, rgba(255,212,154,0.66) 50%, rgba(240,164,74,0.16) 100%)',
-          };
-    return <span aria-hidden className={`${common} inset-x-2.5 ${pulse ? 'ad-fd-soft' : ''}`} style={style} />;
-  }
+export function FocusHeader({ scene, onOpenAppearance, sessions, minutes, media, visible, onOpenMusic, songControl, onOpenDaily, syncNotice }: {
+  songControl?: SongControl;
+  scene: FocusSceneId; onOpenAppearance: () => void; sessions: number;
+  minutes: number; media: MediaState; visible: boolean; onOpenMusic: () => void;
+  onOpenDaily?: () => void; syncNotice?: UsePomodoroResult['syncNotice'];
+}) {
+  const summary = syncNotice?.message ?? `今日 ${sessions} 段${minutes > 0 ? ` · ${minutes} 分钟` : ''}`;
+  const log = <>
+    <span className="ad-log-full truncate">{summary}</span>
+    <span className="ad-log-short">{syncNotice?.compact ?? `${sessions} 段`}</span>
+  </>;
   return (
-    <span
-      aria-hidden
-      className={`${common} left-1/2 w-3 -translate-x-1/2 transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:w-5 ${
-        pulse ? 'ad-fd-soft' : ''
-      }`}
-      style={{
-        background:
-          variant === 'dashed'
-            ? 'repeating-linear-gradient(90deg, rgba(255,255,255,0.5) 0 2px, rgba(255,255,255,0) 2px 5px)'
-            : 'rgba(255,255,255,0.46)',
-      }}
-    />
+    <header className="ad-focus-header ad-focus-fade">
+      <div className="ad-focus-log">
+        {onOpenDaily ? (
+          <button type="button" onClick={onOpenDaily} aria-label={`${summary}，查看今日足迹`}>
+            {log}<ChevronRight size={13} aria-hidden />
+          </button>
+        ) : <span>{log}</span>}
+        {media.isAvailable && media.title && (
+          <SongLink media={media} active={visible} compact onOpen={onOpenMusic} control={songControl} />
+        )}
+      </div>
+      <button type="button" className="ad-scene-key ad-focus-scene" onClick={onOpenAppearance}
+        aria-label={`切换专注场景 · ${sceneDef(scene).title}`} aria-haspopup="dialog">
+        <Images size={16} strokeWidth={1.7} aria-hidden />{sceneDef(scene).name}
+      </button>
+    </header>
   );
 }
 
-export interface SceneButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
-  scene: FocusSceneId;
-  kind?: Kind;
-  underline?: 'none' | 'solid' | 'dashed';
-  /** Slow, low-amplitude breath on the underline (running / finished emphasis). */
-  pulse?: boolean;
-  children: ReactNode;
-}
-
-export function SceneButton({
-  scene,
-  kind = 'plain',
-  underline = 'none',
-  pulse = false,
-  className = '',
-  children,
-  ...rest
-}: SceneButtonProps) {
-  const t = BTN[scene];
+export function FocusLabel({ timer, state, editing, setEditing }: {
+  timer: UsePomodoroResult; state: string; editing: boolean; setEditing: (editing: boolean) => void;
+}) {
+  const { label, status, kind, todaySessions } = timer;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const typeFirst = useRef(false);
+  const [draft, setDraft] = useState('');
+  useLayoutEffect(() => {
+    const sheet = dialog.current;
+    if (!editing || !sheet) return;
+    sheet.showModal();
+    if (typeFirst.current) sheet.querySelector('input')?.focus();
+    return () => sheet.close();
+  }, [editing]);
+  const commit = (text: string) => {
+    if (!text.trim()) return;
+    timer.setLabel(text);
+    setEditing(false);
+  };
+  const trigger = (
+    <button type="button" className="ad-focus-label" aria-label="编辑专注标签" aria-haspopup="dialog"
+      onClick={e => { typeFirst.current = !e.detail; setDraft(label); setEditing(true); }}>
+      <span className="truncate">{label}</span>
+      {state && <span className="ad-focus-state">{state}</span>}
+    </button>
+  );
+  if (!editing) return trigger;
+  const resting = status !== 'idle' && kind === 'break';
+  const presets = resting ? ['休息', '起身', '远眺', '喝水', '伸展', '散步']
+    : ['专注', '学习', '编码', '阅读', '写作', status === 'idle' ? '休息' : '复习'];
+  const recent = resting ? [] : [...new Set(todaySessions.map(s => s.label).reverse())]
+    .filter(item => !presets.includes(item) && item !== '休息').slice(0, 3);
   return (
-    <button type="button" {...rest} className={`${t.base} ${t[kind]} ${className}`}>
-      <span className="relative z-10">{children}</span>
-      {underline !== 'none' && <Underline scene={scene} variant={underline} pulse={pulse} />}
+    <>
+      {trigger}
+      <dialog ref={dialog} className="ad-label-sheet" aria-label="编辑专注标签"
+        onCancel={() => setEditing(false)} onClick={e => { if (e.target === e.currentTarget) setEditing(false); }}>
+        <form className="ad-focus-edit" onSubmit={e => { e.preventDefault(); commit(draft); }}>
+          <header>
+            <span>{resting ? '休息标签' : '专注标签'}</span>
+            {resting && <small>休息不计入足迹</small>}
+            <button type="button" aria-label="取消修改" onClick={() => setEditing(false)}><X size={18} /></button>
+          </header>
+          <div className="ad-label-entry">
+            <input value={draft} maxLength={16} aria-label="专注标签" placeholder="此刻在做什么" autoComplete="off"
+              enterKeyHint="done" onFocus={e => e.currentTarget.select()} onChange={e => setDraft(e.currentTarget.value)} />
+            <button type="submit" disabled={!draft.trim()} aria-label="保存专注标签"><Check size={17} />保存</button>
+          </div>
+          <div className="ad-label-presets">{presets.map(item => (
+            <button key={item} type="button" aria-pressed={item === label} onClick={() => commit(item)}>{item}</button>
+          ))}</div>
+          {!!recent.length && <div className="ad-label-recent" role="group" aria-label="今天用过的标签">
+            <History size={16} aria-hidden />
+            {recent.map(item => (
+              <button key={item} type="button" onClick={() => commit(item)}><span className="truncate">{item}</span></button>
+            ))}
+          </div>}
+        </form>
+      </dialog>
+    </>
+  );
+}
+export function ReturnToWork({ timer }: { timer: UsePomodoroResult }) {
+  const work = workPresetFor(timer);
+  const finished = timer.status === 'finished';
+  const time = formatWorkTime(work);
+  return (
+    <button className={finished ? 'ad-focus-next ad-focus-primary' : 'ad-focus-return ad-focus-fade'}
+      type="button" onClick={timer.resumeWork}
+      aria-label={`${finished ? '' : '结束休息并'}开始${work.label}，${time}`}>
+      <span className="truncate">回到{work.label}</span>
+      <span className="ad-focus-state">{time}</span>
+      <ArrowRight size={16} strokeWidth={1.6} aria-hidden />
     </button>
   );
 }
 
-/** Separator between two actions: a 3px pixel in eclipse, a soft dot at sea. */
-export function SceneDot({ scene, className = '' }: { scene: FocusSceneId; className?: string }) {
+export function FocusMode({ timer }: { timer: UsePomodoroResult }) {
+  const countdown = timer.mode === 'countdown';
   return (
-    <span
-      aria-hidden
-      className={`inline-block shrink-0 align-middle ${
-        scene === 'eclipse'
-          ? 'h-[3px] w-[3px] bg-[rgba(240,164,74,0.42)]'
-          : 'h-[2px] w-[2px] rounded-full bg-[rgba(255,255,255,0.3)]'
-      } ${className}`}
-    />
+    <button type="button" className="ad-focus-mode"
+      aria-label={countdown ? '倒计时，切换到正计时' : '正计时，切换到倒计时'}
+      onClick={() => timer.setMode(countdown ? 'stopwatch' : 'countdown')}>
+      {countdown ? '倒计时' : '正计时'}<ArrowLeftRight size={13} aria-hidden />
+    </button>
   );
 }
 
-/** Separator between two modes: a hairline slash, quieter per scene. */
-export function SceneSlash({ scene }: { scene: FocusSceneId }) {
+export function FocusActions({ timer, start }: {
+  timer: UsePomodoroResult; start: () => void;
+}) {
+  const { status, kind, elapsedMs, mode } = timer;
+  const canFinish = kind === 'break' || elapsedMs >= 60_000;
+  const running = status === 'running';
+  const [discard, setDiscard] = useState(false);
+  useEscape(discard, () => setDiscard(false));
   return (
-    <span
-      aria-hidden
-      className={`px-1 ${scene === 'eclipse' ? 'text-[rgba(240,164,74,0.22)]' : 'text-white/15'}`}
-    >
-      /
-    </span>
-  );
-}
-
-/** Vertical rule before the primary action. */
-export function SceneRule({ scene }: { scene: FocusSceneId }) {
-  return (
-    <span
-      aria-hidden
-      className={`mx-2.5 h-3 w-px shrink-0 ${scene === 'eclipse' ? 'bg-[rgba(240,164,74,0.24)]' : 'bg-white/15'}`}
-    />
-  );
-}
-
-export interface SceneSwitchProps {
-  active: FocusSceneId;
-  onPick: (id: FocusSceneId) => void;
-}
-
-export function SceneSwitch({ active, onPick }: SceneSwitchProps) {
-  const eclipse = active === 'eclipse';
-  return (
-    <div
-      role="radiogroup"
-      aria-label="专注场景"
-      className={`flex items-center text-[11px] ${eclipse ? 'tracking-[0.34em]' : 'tracking-[0.3em]'}`}
-    >
-      {SCENES.map((s, i) => {
-        const ready = sceneReady(s.id);
-        const on = s.id === active;
-        return (
-          <span key={s.id} className="flex items-center">
-            {i > 0 && (
-              <span className={eclipse ? 'px-0.5 text-[rgba(240,164,74,0.22)]' : 'px-0.5 text-white/15'}>/</span>
+    <div className="ad-focus-actions ad-focus-fade" data-timing={running || status === 'paused' ? mode : undefined} onBlur={e => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setDiscard(false);
+    }}>
+      {status === 'idle' ? (
+        <button type="button" className="ad-focus-primary" onClick={start}><Play size={13} fill="currentColor" />开始</button>
+      ) : status === 'finished' ? (
+        <>
+          <button type="button" onClick={timer.dismiss}><Check size={16} />{kind === 'work' ? '完成' : '暂不开始'}</button>
+          {kind === 'break' && <ReturnToWork timer={timer} />}
+          {kind === 'work' && (
+            <>
+              <button type="button" onClick={timer.resumeWork}><RotateCcw size={16} />再来一轮</button>
+              <button type="button" className="ad-focus-primary" onClick={() => startBreak(timer)}>
+                <Coffee size={16} />休息 {timer.breakMinutes} 分钟
+              </button>
+            </>
+          )}
+        </>
+      ) : discard ? (
+        <>
+          <button type="button" className="ad-focus-discard" onClick={timer.reset}>放弃本轮</button>
+          <button type="button" autoFocus className="ad-focus-primary" onClick={() => setDiscard(false)}>保留进度</button>
+        </>
+      ) : (
+        <>
+          <div className="ad-focus-options">
+            {!running && kind === 'work' && canFinish && (
+              <button type="button" className="ad-focus-reset" aria-label="重置" title="重置" onClick={() => setDiscard(true)}>
+                <RotateCcw size={15} />
+              </button>
             )}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={on}
-              disabled={!ready}
-              title={ready ? s.title : `${s.title} · 即将开放`}
-              onClick={() => onPick(s.id)}
-              className={`relative flex min-h-[40px] items-center px-2.5 transition-colors duration-300 disabled:cursor-default ${
-                eclipse
-                  ? on
-                    ? 'text-[rgba(255,214,164,0.95)]'
-                    : ready
-                      ? 'text-[rgba(206,180,152,0.36)] hover:text-[rgba(255,214,164,0.82)]'
-                      : 'text-[rgba(206,180,152,0.18)]'
-                  : on
-                    ? 'text-white/85'
-                    : ready
-                      ? 'text-white/35'
-                      : 'text-white/18'
-              }`}
-            >
-              {eclipse && (
-                <span
-                  aria-hidden
-                  className={`mr-2 h-[3px] w-[3px] transition-opacity duration-500 ${
-                    on ? 'bg-[rgba(255,212,154,0.9)] opacity-100' : 'opacity-0'
-                  }`}
-                />
-              )}
-              <span>{s.name}</span>
-              <span
-                aria-hidden
-                className={`absolute bottom-[6px] h-px transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  eclipse
-                    ? `left-2.5 right-2.5 ${on ? 'opacity-100' : 'opacity-0'}`
-                    : `left-1/2 -translate-x-1/2 ${on ? 'w-4 opacity-100' : 'w-0 opacity-0'}`
-                }`}
-                style={{ background: eclipse ? 'rgba(240,164,74,0.52)' : 'rgba(255,255,255,0.45)' }}
-              />
-            </button>
-          </span>
-        );
-      })}
+            {mode === 'countdown' && (
+              <button type="button" className="ad-focus-extend" onClick={timer.extend} disabled={!canExtend(timer)}
+                aria-label={canExtend(timer) ? '加时 5 分钟' : '加时已达上限'}>
+                <Plus size={14} />5 分
+              </button>
+            )}
+          </div>
+          <button type="button" className="ad-focus-primary" onClick={timer.togglePause}>
+            {running ? <><Pause size={16} fill="currentColor" />暂停</> : <><Play size={16} fill="currentColor" />继续</>}
+          </button>
+          <button type="button" className="ad-focus-stop" onClick={timer.finishSession}>
+            {canFinish ? <Square size={11} /> : <RotateCcw size={14} />}
+            {finishLabel(timer)}
+          </button>
+        </>
+      )}
     </div>
   );
 }

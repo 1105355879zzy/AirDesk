@@ -1,0 +1,77 @@
+.ad-cover-journey {
+  position: fixed; z-index: 15; pointer-events: none;
+  object-fit: cover;
+}
+[data-travelling] { opacity: 0 !important; }
+.ad-cover-stamp {
+  display: grid;
+  place-items: center;
+  width: var(--stamp-size, 34px);
+  aspect-ratio: 1;
+  flex: none;
+  overflow: hidden;
+  border-radius: 19%;
+  background: #b2cde016;
+  color: #e1eef5bd;
+}
+.ad-cover-stamp > * { grid-area: 1 / 1; }
+.ad-cover-stamp canvas { width: 100%; min-width: 0; opacity: 0; }
+.ad-cover-stamp canvas[data-ready] { opacity: 1; }
+.ad-cover-stamp:has([data-ready]) svg { visibility: hidden; }
+.ad-song-row {
+  --song-ink: var(--scene-light, #b1c4dc);
+  --song-paper: color-mix(in srgb, #fffcf5 64%, var(--song-ink));
+  display: flex;
+  align-items: center;
+  max-width: min(430px, 84vw);
+  width: fit-content;
+  gap: 6px;
+}
+.ad-clock-playing .ad-song-row { max-width: inherit; }
+.ad-song-link {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 46px;
+  max-width: min(420px, 84vw);
+  border-radius: 10px;
+  gap: 10px;
+  text-align: left;
+  text-shadow: 0 1px 6px #03091299;
+  color: #f2f6fce8;
+  font-size: 14px;
+  letter-spacing: .025em;
+}
+.ad-song-copy { display: grid; min-width: 0; }
+.ad-song-row .ad-cover-stamp {
+  border-radius: 10% 18%;
+  box-shadow: 0 3px 14px -4px color-mix(in srgb, var(--song-ink) 34%, transparent);
+}
+.ad-song-copy > :nth-child(2) { font-size: .83em; color: color-mix(in srgb, var(--song-paper) 69%, transparent); }
+.ad-song-row .ad-song-toggle {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #e2ebf6d6;
+}
+.ad-song-progress { position: absolute; inset: 6px; color: color-mix(in srgb, var(--song-ink) 62%, #faf6ef); }
+.ad-song-row .ad-song-toggle:not([aria-busy=true]) { color: var(--song-paper); }
+.ad-song-toggle .lucide-play { margin-left: 2px; }
+.ad-song-toggle .lucide-circle-alert { color: #ffd6a6; }
+.ad-song-toggle:disabled { opacity: .42; }
+.ad-song-toggle:active { scale: .93; }
+@media (hover: hover) {
+  .ad-song-toggle:enabled:hover { color: white; background: #f5fcff0e; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ad-cover-stamp canvas { transition: opacity .18s; }
+  .ad-song-link { transition: transform .18s, color .18s; }
+  .ad-song-link:active { transform: scale(.975); }
+  .ad-song-toggle { transition: opacity .22s, scale .16s, background-color .2s; }
+  .ad-song-toggle[aria-busy=true] { transition-delay: .16s; }
+}

@@ -34,19 +34,36 @@ def locate_adb(tools_dir: Path = TOOLS_DIR) -> Path | None:
     return None
 
 
-def parse_devices(output: str) -> list[tuple[str, str | None]]:
-    devices = []
+USB_HELP = {
+    'checking': ('正在检查 USB', '稍等几秒，状态会自动更新。'),
+    'no_adb': ('USB 工具尚未就绪', '首次启动请等待下载完成；若一直停在这里，请重新解压完整便携包。'),
+    'adb_error': ('USB 工具未响应', '关闭占用 USB 调试的手机助手，再从托盘重启后端服务。'),
+    'absent': ('等待连接平板', '用可传数据的 USB 线连接平板，在开发者选项中开启 USB 调试。'),
+    'unauthorized': ('请在平板上允许 USB 调试', '解锁平板，核对电脑后点击「允许」。没有弹窗时重新插拔数据线。'),
+    'offline': ('平板暂时离线', '解锁平板并重新连接 USB 线，等待设备恢复在线。'),
+    'select': ('首次绑定请只连接目标副屏', '暂时拔掉其他 USB 调试设备，待首次绑定完成后再接回。'),
+    'missing': ('等待已绑定的平板', '连接原来绑定的副屏。为避免误操作，不会自动改用其他设备。'),
+    'binding_error': ('无法读取或保存绑定', '检查数据目录的写入权限和 usb_device.json，保留原文件再修复。'),
+    'reverse_error': ('USB 通道建立失败', '请重新插拔 USB 线；若仍失败，检查平板是否允许 USB 调试和端口转发。'),
+    'ready': ('USB 通道已就绪', '右键电脑托盘里的 AirDesk，选择「在平板打开（AirDesk App）」，首次安装请在平板上确认。'),
+}
+
+
+def _usb_rows(output: str):
     for line in output.splitlines():
         fields = line.split()
-        if len(fields) < 2 or fields[1] != 'device' or fields[0].startswith(('-', '*')):
+        if len(fields) < 2 or fields[1] not in {'device', 'unauthorized', 'offline'} or fields[0].startswith(('-', '*')):
             continue
         # This manager reports USB links, not emulators or TCP/mDNS devices.
         serial = fields[0]
         if serial.startswith('emulator-') or ':' in serial or serial.endswith('._adb-tls-connect._tcp'):
             continue
         model = next((item[6:].replace('_', ' ') for item in fields[2:] if item.startswith('model:')), None)
-        devices.append((serial, model))
-    return devices
+        yield serial, fields[1], model
+
+
+def parse_devices(output: str) -> list[tuple[str, str | None]]:
+    return [(serial, model) for serial, state, model in _usb_rows(output) if state == 'device']
 
 
 class UsbManager:
@@ -57,15 +74,21 @@ class UsbManager:
             DEVICE_CONFIG_PATH if tools_dir == TOOLS_DIR else tools_dir / 'usb_device.json'
         )
         self._check_lock = asyncio.Lock()
+        self.selection_required = False
+        self.status = 'checking'
         self.last_serial: str | None = None
         self.last_executable: Path | None = None
 
     @staticmethod
     async def _adb(executable: Path, *args: str) -> str | None:
+        # `devices` also starts the Windows ADB server. Killing that first
+        # client too early closes the daemon's startup acknowledgement pipe.
+        timeout = 12 if args[:1] == ('devices',) else 4
+
         def run():
             try:
                 result = subprocess.run([str(executable), *args], capture_output=True, check=True,
-                                        timeout=4, encoding='utf-8', errors='replace',
+                                        timeout=timeout, encoding='utf-8', errors='replace',
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 return result.stdout
             except (OSError, subprocess.SubprocessError):
@@ -73,7 +96,7 @@ class UsbManager:
 
         return await asyncio.to_thread(run)
 
-    def _select_device(self, devices: list[tuple[str, str | None]]) -> tuple[str, str | None] | None:
+    def _select_device(self, rows: list[tuple[str, str, str | None]]) -> tuple[str, str | None] | None:
         bound = os.getenv('AIRDESK_DEVICE_SERIAL', '').strip()
         if not bound:
             try:
@@ -86,9 +109,17 @@ class UsbManager:
             if 'bound_serial' in data and (not isinstance(bound, str) or not bound.strip()):
                 raise ValueError('Invalid bound USB serial')
         if bound:
-            return next((device for device in devices if device[0] == bound), None)
-
-        serial, model = devices[0]
+            rows = [row for row in rows if row[0] == bound]
+        if len(rows) != 1:
+            self.selection_required = len(rows) > 1
+            self.status = 'select' if self.selection_required else ('missing' if bound else 'absent')
+            return None
+        serial, state, model = rows[0]
+        if state != 'device':
+            self.status = state
+            return None
+        if bound:
+            return serial, model
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = None
         try:
@@ -104,21 +135,29 @@ class UsbManager:
                 tmp.unlink(missing_ok=True)
         return serial, model
 
+    async def resolve_device(self, executable: Path) -> tuple[str, str | None] | None:
+        """Share the same binding rules with the standalone APK installer."""
+        self.selection_required = False
+        output = await self._adb(executable, 'devices', '-l')
+        if output is None:
+            self.status = 'adb_error'
+            return None
+        try:
+            return await asyncio.to_thread(self._select_device, list(_usb_rows(output)))
+        except (OSError, ValueError):
+            self.status = 'binding_error'
+            LOG.exception('Could not load or save the USB device binding')
+            return None
+
     async def check(self, force_verify: bool = False) -> tuple[bool, str | None]:
         async with self._check_lock:
-            self.last_serial = None
             executable = await asyncio.to_thread(locate_adb, self.tools_dir)
-            if executable is None:
-                return False, None
-            devices = parse_devices(await self._adb(executable, 'devices', '-l') or '')
-            if not devices:
-                return False, None
-            try:
-                device = await asyncio.to_thread(self._select_device, devices)
-            except (OSError, ValueError):
-                LOG.exception('Could not load or save the USB device binding')
-                return False, None
-            if device is None:
+            device = await self.resolve_device(executable) if executable else None
+            if device is None or executable is None:
+                self.last_serial = None
+                if executable is None:
+                    self.selection_required = False
+                    self.status = 'no_adb'
                 return False, None
             serial, model = device
             endpoint = f'tcp:{self.port}'
@@ -126,8 +165,11 @@ class UsbManager:
             mappings = None if force_verify else await self._adb(executable, '-s', serial, 'reverse', '--list')
             if not any(row.split()[-2:] == [endpoint, endpoint] for row in (mappings or '').splitlines()):
                 if await self._adb(executable, '-s', serial, 'reverse', endpoint, endpoint) is None:
+                    self.status = 'reverse_error'
+                    self.last_serial = None
                     return False, None
             self.last_serial, self.last_executable = serial, executable
+            self.status = 'ready'
             return True, model
 
     async def ensure_adb_installed(self) -> Path | None:
@@ -173,10 +215,10 @@ async def ensure_adb_installed(tools_dir: Path = TOOLS_DIR) -> Path | None:
 
 
 def _run_adb_sync(adb: Path, args: list[str], serial: str | None = None, timeout: float = 8) -> subprocess.CompletedProcess | None:
-    cmd = [str(adb)]
-    if serial:
-        cmd.extend(['-s', serial])
-    cmd.extend(args)
+    # Never let adb fall back to whichever device is connected at execution time.
+    if not serial:
+        return None
+    cmd = [str(adb), '-s', serial, *args]
     try:
         return subprocess.run(
             cmd,
@@ -198,6 +240,8 @@ def is_tablet_app_installed(adb: Path, serial: str | None = None) -> bool:
 
 
 def install_tablet_app(adb: Path, apk_path: Path = TABLET_APK_PATH, serial: str | None = None) -> tuple[bool, str]:
+    if not serial:
+        return False, 'no_target'
     if not apk_path.is_file():
         return False, 'apk_missing'
     res = _run_adb_sync(adb, ['install', '-r', '-d', str(apk_path)], serial=serial, timeout=90)
@@ -227,6 +271,8 @@ def open_tablet_app(
     apk_path: Path = TABLET_APK_PATH,
     serial: str | None = None,
 ) -> tuple[bool, str]:
+    if not serial:
+        return False, 'no_target'
     installed = is_tablet_app_installed(adb, serial=serial)
     if not installed:
         if not auto_install:
