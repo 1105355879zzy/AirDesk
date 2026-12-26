@@ -110,8 +110,27 @@ function HardwareTrend({ history, initialMetric, system, connected, demo, close,
   const closeButton = useRef<HTMLButtonElement>(null);
   const chart = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; rect: DOMRect; previous: number | null; lastX?: number } | null>(null);
+  const pendingProbe = useRef<number | null>(null);
+  const probeFrame = useRef<number | null>(null);
   useEscape(!docked && !leaving, close);
   const sheetRef = useSheetMotion(leaving);
+  const commitProbe = (value: number | null) => {
+    if (probeFrame.current != null) cancelAnimationFrame(probeFrame.current);
+    probeFrame.current = null;
+    pendingProbe.current = value;
+    setProbe(value);
+  };
+  const queueProbe = (value: number | null) => {
+    pendingProbe.current = value;
+    if (probeFrame.current != null) return;
+    probeFrame.current = requestAnimationFrame(() => {
+      probeFrame.current = null;
+      setProbe(pendingProbe.current);
+    });
+  };
+  useEffect(() => () => {
+    if (probeFrame.current != null) cancelAnimationFrame(probeFrame.current);
+  }, []);
   // A new badge tap can reverse the exit before this instance unmounts.
   useLayoutEffect(() => {
     if (leaving) return;
@@ -149,13 +168,16 @@ function HardwareTrend({ history, initialMetric, system, connected, demo, close,
     const edge = offset <= 6;
     setAtEdge(edge && !release);
     // Holding still, even across a heartbeat, must keep the chosen instant.
-    if (edge) setProbe(null);
+    if (edge) queueProbe(null);
     else if (session.lastX !== event.clientX) {
       const at = now - Math.round(60000 * Math.min(1, offset / rect.width));
-      setProbe(probeTime(samples, at));
+      queueProbe(probeTime(samples, at));
     }
     session.lastX = event.clientX;
-    if (release) drag.current = null;
+    if (release) {
+      commitProbe(pendingProbe.current);
+      drag.current = null;
+    }
   };
   const age = pinned ? Math.round((now - probe) / 1000) : 0;
   const stamp = pinned && new Date(probe).toTimeString().slice(0, 8);
@@ -209,6 +231,7 @@ function HardwareTrend({ history, initialMetric, system, connected, demo, close,
           onPointerDown={e => {
             if (!e.isPrimary || e.button !== 0) return;
             drag.current = { id: e.pointerId, rect: e.currentTarget.getBoundingClientRect(), previous: probe };
+            pendingProbe.current = probe;
             e.currentTarget.setPointerCapture(e.pointerId);
             scan(e);
           }}
@@ -218,7 +241,7 @@ function HardwareTrend({ history, initialMetric, system, connected, demo, close,
           onPointerUp={e => scan(e, true)}
           onLostPointerCapture={e => {
             if (drag.current?.id !== e.pointerId) return;
-            setProbe(drag.current.previous);
+            commitProbe(drag.current.previous);
             drag.current = null;
             setAtEdge(false);
           }}
