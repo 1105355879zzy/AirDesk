@@ -3,7 +3,7 @@ import { withDemoSessions } from './demo/staticDemoEngine';
 import { useAirDesk, useFocusSync, useStoredBoolean } from './hooks/useAirDesk';
 import { loadSignals, type MetricId, type OpenHistory } from './hooks/systemHistory';
 import { looksPreview, MUSIC_LAYOUTS, useAppearance, type Appearance } from './hooks/useAppearance';
-import AppearanceGallery, { studioScenes, type AppearanceTrial } from './components/AppearanceGallery';
+import type { AppearanceTrial } from './components/AppearanceGallery';
 import { usePomodoro } from './hooks/usePomodoro';
 import { useSheet, useSheetCover } from './hooks/useSheet';
 import { VerseFonts } from './hooks/useVerseFonts';
@@ -25,6 +25,7 @@ const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === '1';
 const CalendarView = lazy(() => import('./components/CalendarView'));
 const DailyFootprintCard = lazy(() => import('./components/DailyFootprintCard'));
 const AlbumSleeve = lazy(() => import('./components/AlbumSleeve'));
+const AppearanceGallery = lazy(() => import('./components/AppearanceGallery'));
 const CAPTURE = IS_STATIC_DEMO && new URLSearchParams(location.search).get('capture') === '1';
 const LINGER_PLAYING_MS = 20000;
 const LINGER_EMPTY_MS = 10000;
@@ -393,28 +394,33 @@ export default function App() {
   const blocked = dockOpen || islandOpen || modal;
   useEffect(() => {
     if (import.meta.env.VITE_COVER_STUDIO !== '1') return;
-    const options = livePage === 'music' ? [] : studioScenes(livePage);
-    const navigate = (target: keyof Appearance, layout?: string) => {
-      if (blocked) return;
-      if (target === 'music') {
-        const music = MUSIC_LAYOUTS.find(o => o.mode === layout)?.mode;
-        if (music && music !== looks.current.music) looks.chooseMusic(music);
-        if (livePage !== 'music') {
-          if (savedView === 'clock' || savedView === 'focus') openMusic();
-          else setViewMode('music');
+    let active = true;
+    void import('./components/AppearanceGallery').then(({ studioScenes }) => {
+      if (!active) return;
+      const options = livePage === 'music' ? [] : studioScenes(livePage);
+      const navigate = (target: keyof Appearance, layout?: string) => {
+        if (blocked) return;
+        if (target === 'music') {
+          const music = MUSIC_LAYOUTS.find(o => o.mode === layout)?.mode;
+          if (music && music !== looks.current.music) looks.chooseMusic(music);
+          if (livePage !== 'music') {
+            if (savedView === 'clock' || savedView === 'focus') openMusic();
+            else setViewMode('music');
+          }
+        } else if (target === 'clock' || target === 'focus') {
+          if (livePage !== target) setViewMode(target);
         }
-      } else if (target === 'clock' || target === 'focus') {
-        if (livePage !== target) setViewMode(target);
-      }
-    };
-    const select = (mode: string) => {
-      if (!blocked && mode !== looks.current[livePage] && options.some(o => o.mode === mode)) {
-        looks.choose({ ...looks.current, [livePage]: mode });
-      }
-    };
-    window.dispatchEvent(new CustomEvent('studio-scenes', {
-      detail: { page: livePage, active: looks.current[livePage], music: looks.current.music, options, blocked, select, navigate },
-    }));
+      };
+      const select = (mode: string) => {
+        if (!blocked && mode !== looks.current[livePage] && options.some(o => o.mode === mode)) {
+          looks.choose({ ...looks.current, [livePage]: mode });
+        }
+      };
+      window.dispatchEvent(new CustomEvent('studio-scenes', {
+        detail: { page: livePage, active: looks.current[livePage], music: looks.current.music, options, blocked, select, navigate },
+      }));
+    });
+    return () => { active = false; };
   }, [livePage, looks.current, looks.choose, looks.chooseMusic, blocked, savedView, openMusic, setViewMode]);
   const shareTransport = transportFits && dockOpen && showMusic && music.isAvailable && !islandOpen && !modal;
   const { captureDailyCover, capturePull } = useCoverJourney(livePage, musicOrigin, media, blocked || pureFocus);
@@ -665,17 +671,19 @@ export default function App() {
         </Suspense>
       )}
       {lookGroup && !lanAuthRequired && !pureFocus && (
-        <AppearanceGallery key={lookGroup} initialGroup={lookGroup} current={looks.current} leaving={leavingLooks}
-          onCancel={() => closeLooks()} onApply={closeLooks}
-          livePage={livePage} trial={leavingLooks ? trial : activeTrial} hasMusic={media.isAvailable}
-          onTrial={next => {
-            if (next && !next.original && preview?.page === next.page && !preview.original &&
-              preview.draft[next.page] !== next.draft[next.page]) captureTrial.current?.();
-            // Wait for the prints to cover the trial before restoring the
-            // live scene. A quick second preview cancels the pending return.
-            if (next) setTrial(next);
-            else coverTrial();
-          }} />
+        <Suspense fallback={null}>
+          <AppearanceGallery key={lookGroup} initialGroup={lookGroup} current={looks.current} leaving={leavingLooks}
+            onCancel={() => closeLooks()} onApply={closeLooks}
+            livePage={livePage} trial={leavingLooks ? trial : activeTrial} hasMusic={media.isAvailable}
+            onTrial={next => {
+              if (next && !next.original && preview?.page === next.page && !preview.original &&
+                preview.draft[next.page] !== next.draft[next.page]) captureTrial.current?.();
+              // Wait for the prints to cover the trial before restoring the
+              // live scene. A quick second preview cancels the pending return.
+              if (next) setTrial(next);
+              else coverTrial();
+            }} />
+        </Suspense>
       )}
       {daySheet && daily && !pureFocus && !lanAuthRequired && (
         <Suspense fallback={null}>
