@@ -1689,6 +1689,33 @@ def test_websocket_ticks_and_pushes_commands_and_events(client):
         assert ws.receive_json()['ai']['activeTask']['id'] == 'ws-test'
 
 
+def test_websocket_command_receipt_is_correlated_and_legacy_clients_still_work(client):
+    with client.websocket_connect('/ws') as ws:
+        ws.receive_json()
+        ws.send_json({'type': 'demo_mode', 'enabled': True, 'preset': 'idle', 'commandId': 'cmd-test-1'})
+        receipt = None
+        for _ in range(4):
+            frame = ws.receive_json()
+            if frame.get('kind') == 'command_receipt':
+                receipt = frame
+                break
+        assert receipt == {
+            'kind': 'command_receipt',
+            'commandId': 'cmd-test-1',
+            'ok': True,
+            'status': 'applied',
+        }
+
+        # A client that does not opt in with commandId continues to receive
+        # the normal snapshot stream without an extra protocol frame.
+        ws.send_json({'type': 'demo_mode', 'enabled': False})
+        for _ in range(4):
+            if ws.receive_json()['meta']['demoMode'] is False:
+                break
+        else:
+            raise AssertionError('demo mode did not clear')
+
+
 def test_compact_websocket_reconnect_and_clear_lyrics(client):
     client.post('/api/control', json={'type': 'demo_mode', 'enabled': True, 'preset': 'music'})
     with client.websocket_connect('/ws?compact=1') as ws:

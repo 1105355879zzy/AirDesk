@@ -832,7 +832,14 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
         await socket.accept()
         state: AirDesk = socket.app.state.airdesk
         updated = asyncio.Event()
+        send_lock = asyncio.Lock()
         state.subscribers.add(updated)
+
+        async def send_text(payload: str) -> None:
+            # Snapshot pushes and command receipts share one WebSocket. Keep
+            # their frames intact when the two coroutines wake together.
+            async with send_lock:
+                await asyncio.wait_for(socket.send_text(payload), timeout=2.0)
 
         async def send():
             compact = socket.query_params.get('compact') == '1'
@@ -840,7 +847,7 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
             while True:
                 updated.clear()
                 current = state.snapshot()
-                await asyncio.wait_for(socket.send_text(_socket_frame(current, previous)), timeout=2.0)
+                await send_text(_socket_frame(current, previous))
                 if compact:
                     previous = current
                 try:
@@ -858,7 +865,16 @@ def create_app(port: int = PORT, dist: Path = DIST) -> FastAPI:
                     command = AirDeskCommand.model_validate_json(payload)
                 except ValidationError:
                     continue
-                await state.command(command)
+                applied, status = await state.command(command)
+                # Keep the wire protocol backward compatible for older
+                # clients. New clients opt into receipts with commandId.
+                if command.command_id:
+                    await send_text(json.dumps({
+                        'kind': 'command_receipt',
+                        'commandId': command.command_id,
+                        'ok': applied,
+                        'status': status,
+                    }, ensure_ascii=False, separators=(',', ':')))
 
         workers = [asyncio.create_task(send()), asyncio.create_task(receive())]
         try:

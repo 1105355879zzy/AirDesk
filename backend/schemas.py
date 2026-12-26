@@ -216,6 +216,10 @@ class AirDeskSnapshot(CamelModel):
 
 
 class AirDeskCommand(CamelModel):
+    # Optional client correlation id. It is carried through the command
+    # protocol so WebSocket clients can match a receipt to the originating
+    # gesture without changing the command's meaning.
+    command_id: str | None = Field(default=None, min_length=1, max_length=96)
     type: Literal[
         "media_play_pause",
         "media_next",

@@ -13,7 +13,7 @@ import { useTabletEco } from '../hooks/useTabletEco';
 import { CLOCK_SCENES, MUSIC_LAYOUTS, type Appearance } from '../hooks/useAppearance';
 import { sceneDef } from './focus/scenes';
 import type { AirDeskCommand, ConnectionMeta, DemoPreset, MediaState, SystemMetrics, TabletBattery, TabletEcoOptions, ViewMode } from '../types/airdesk';
-import type { SystemBadgeMode } from '../hooks/useAirDesk';
+import type { CommandReceipt, SystemBadgeMode } from '../hooks/useAirDesk';
 import type { MetricId, SystemHistory } from '../hooks/systemHistory';
 import HardwareTrend, { LoadTrace } from './HardwareTrend';
 import BatteryReadout from './BatteryReadout';
@@ -22,8 +22,8 @@ import TimerPanel from './focus/TimerPanel';
 import { formatTimer, type UsePomodoroResult } from '../hooks/usePomodoro';
 
 type OrientationMode = 'auto' | 'landscape' | 'portrait';
-type Panel = 'controls' | 'timer' | 'eco' | 'demo' | 'hardware';
-const PANEL_LABELS = { controls: '控制中心', timer: '专注计时', eco: '副屏省电模式', demo: '演示预设' };
+type Panel = 'controls' | 'timer' | 'eco' | 'demo' | 'hardware' | 'connection';
+const PANEL_LABELS = { controls: '控制中心', timer: '专注计时', eco: '副屏省电模式', demo: '演示预设', connection: '连接与诊断' };
 const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === '1';
 
 interface AirDeskNativeBridge {
@@ -78,6 +78,10 @@ interface QuickBarProps {
   ecoApplied: boolean;
   ecoStatus?: ConnectionMeta['tabletEcoStatus'];
   ecoOptions?: TabletEcoOptions;
+  deviceModel?: string;
+  serverTimeMs: number;
+  buildId?: string;
+  onReconnect: () => void;
   postControl: (command: AirDeskCommand, signal?: AbortSignal) => Promise<Response>;
   battery?: TabletBattery | null;
   demoMode: boolean;
@@ -95,7 +99,8 @@ interface QuickBarProps {
   privateTasks: boolean;
   setPrivateTasks: (enabled: boolean) => void;
   setSystemBadgeMode: (mode: SystemBadgeMode) => void;
-  sendCommand: (cmd: AirDeskCommand) => void;
+  commandFeedback: CommandReceipt | null;
+  sendCommand: (cmd: AirDeskCommand) => string | undefined;
   onOpenDaily?: () => void;
 }
 
@@ -262,6 +267,32 @@ function MonitorEntry({ history, connected, open }: {
   );
 }
 
+function ConnectionPanel({ connected, usbConnected, usbSelectionRequired, deviceModel, serverTimeMs, buildId,
+  statusLabel, statusColor, onReconnect }: {
+  connected: boolean; usbConnected: boolean; usbSelectionRequired?: boolean; deviceModel?: string;
+  serverTimeMs: number; buildId?: string; statusLabel: string; statusColor: string; onReconnect: () => void;
+}) {
+  const syncTime = serverTimeMs > 0 ? new Date(serverTimeMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+  return (
+    <div className="ad-connection-panel">
+      <div className="ad-connection-summary" role="status">
+        <span className="size-2 rounded-full" style={{ background: statusColor }} />
+        <div><strong>{statusLabel}</strong><small>{connected ? '服务正在同步状态' : '等待电脑端服务恢复'}</small></div>
+      </div>
+      <div className="ad-connection-grid">
+        <div><span>连接路径</span><b>{usbConnected ? 'USB' : connected ? '局域网' : '未连接'}</b></div>
+        <div><span>副屏设备</span><b>{deviceModel || (usbSelectionRequired ? '待选择' : '未识别')}</b></div>
+        <div><span>最近同步</span><b>{connected ? syncTime : '暂停'}</b></div>
+        <div><span>服务版本</span><b>{buildId || '未知'}</b></div>
+      </div>
+      {usbSelectionRequired && <p className="ad-connection-hint">检测到多个 USB 设备，请只连接目标副屏后重试。</p>}
+      <button type="button" className="ad-eco-toggle h-11 w-full" onClick={onReconnect}>
+        {connected ? '重新建立连接' : '立即重试连接'}
+      </button>
+    </div>
+  );
+}
+
 export default memo(function QuickBar({
   children,
   viewMode,
@@ -286,6 +317,10 @@ export default memo(function QuickBar({
   ecoApplied,
   ecoStatus = !ecoMode ? 'off' : ecoApplied ? 'enabled' : 'waiting',
   ecoOptions: resolvedOptions = DEFAULT_ECO_OPTIONS,
+  deviceModel,
+  serverTimeMs,
+  buildId,
+  onReconnect,
   postControl,
   battery,
   demoMode,
@@ -303,6 +338,7 @@ export default memo(function QuickBar({
   privateTasks,
   setPrivateTasks,
   setSystemBadgeMode,
+  commandFeedback,
   sendCommand,
   onOpenDaily,
 }: QuickBarProps) {
@@ -365,7 +401,7 @@ export default memo(function QuickBar({
       setPanel(next);
     }
   };
-  const openSection = (next: 'hardware' | 'eco' | 'demo', id?: MetricId) => {
+  const openSection = (next: 'hardware' | 'eco' | 'demo' | 'connection', id?: MetricId) => {
     const controls = dockRef.current?.querySelector('[data-panel-name="controls"]');
     controlsReturn.current = {
       selector: id ? `[data-open-metric="${id}"]` : `[data-section="${next}"]`,
@@ -375,7 +411,7 @@ export default memo(function QuickBar({
     capture();
     setPanel(next);
   };
-  const hasParent = (panel === 'eco' || panel === 'demo' || panel === 'hardware') && origin.current === 'controls';
+  const hasParent = (panel === 'eco' || panel === 'demo' || panel === 'hardware' || panel === 'connection') && origin.current === 'controls';
   const back = () => {
     if (hasParent) {
       capture();
@@ -537,6 +573,11 @@ export default memo(function QuickBar({
   const statusColor = !connected ? '#f27a8f' : usbConnected ? '#5fd4a1' : '#f5b862';
   const statusLabel = IS_STATIC_DEMO ? (location.protocol === 'file:' ? '离线演示' : '在线演示')
     : !connected ? '连接中断' : usbSelectionRequired ? '首次绑定请只连接目标副屏' : usbConnected ? 'USB 已连接' : '网络连接';
+  const feedbackLabel = commandFeedback && Date.now() - commandFeedback.at < 6000
+    ? commandFeedback.ok
+      ? (commandFeedback.status === 'recorded' ? '已记录' : '已同步')
+      : commandFeedback.status === 'timeout' ? '操作超时' : commandFeedback.status === 'lan_auth_required' ? '需要配对' : '操作失败'
+    : null;
   const applying = ecoStatus === 'applying' || ecoStatus === 'restoring';
   const eco = useTabletEco(postControl, connected, applying, ecoMode, resolvedOptions);
   const ecoState = !connected || eco.error || (!ecoApplied && ecoStatus !== 'off' && ecoStatus !== 'restored')
@@ -613,6 +654,7 @@ export default memo(function QuickBar({
               </span>
             )}
           </button>
+          {feedbackLabel && <span role="status" className={`ad-dock-feedback ${commandFeedback?.ok ? 'is-ok' : 'is-error'}`}>{feedbackLabel}</span>}
           {children}
         </div>
       )}
@@ -643,6 +685,18 @@ export default memo(function QuickBar({
           {rendered === 'hardware' ? (
             <HardwareTrend history={history} initialMetric={metric} system={system} connected={connected}
               demo={demoMode} close={back} docked leaving={leaving} />
+          ) : rendered === 'connection' ? (
+            <div key={rendered} role={leaving ? undefined : 'dialog'} inert={leaving}
+              aria-label={PANEL_LABELS[rendered]} tabIndex={-1}
+              className="ad-obsidian ad-dock-panel absolute bottom-[calc(100%+12px)] left-1/2 -translate-x-1/2 overflow-y-auto overscroll-contain outline-none">
+              <header className="mb-2 flex min-h-11 items-center gap-2">
+                <h2 className="shrink-0 text-base font-semibold text-white/95">{PANEL_LABELS[rendered]}</h2>
+                <button type="button" aria-label="关闭连接与诊断" onClick={closePanel} className="ad-dock-icon ml-auto -mr-3"><X size={17} /></button>
+              </header>
+              <ConnectionPanel connected={connected} usbConnected={usbConnected} usbSelectionRequired={usbSelectionRequired}
+                deviceModel={deviceModel} serverTimeMs={serverTimeMs} buildId={buildId} statusLabel={statusLabel}
+                statusColor={statusColor} onReconnect={onReconnect} />
+            </div>
           ) : rendered && (
             <div key={rendered} role={leaving ? undefined : 'dialog'} inert={leaving}
               aria-label={PANEL_LABELS[rendered]} tabIndex={-1} data-panel-name={rendered}
@@ -659,6 +713,7 @@ export default memo(function QuickBar({
                     <span className="ad-connection flex items-center gap-1.5">
                       <span className="size-1.5 shrink-0 rounded-full" style={{ background: statusColor }} />
                       {statusLabel}
+                      {feedbackLabel && <span className={commandFeedback?.ok ? 'text-[#a4e8d6]' : 'text-amber-200'}>{feedbackLabel}</span>}
                       {battery && <BatteryLevel battery={battery} />}
                     </span>
                   )}
@@ -740,6 +795,11 @@ export default memo(function QuickBar({
                         {battery && <BatteryLevel battery={battery} />}
                         <span className={ecoState}>{ecoLabel}</span>
                       </span>
+                      <ChevronRight size={15} />
+                    </button>
+                    <button type="button" className="ad-control-link" data-section="connection" onClick={() => openSection('connection')}>
+                      <Activity size={16} /><span>连接与诊断</span>
+                      <span className="ml-auto text-xs text-white/65">{connected ? '运行正常' : '等待重连'}</span>
                       <ChevronRight size={15} />
                     </button>
                     <button type="button" className="ad-control-link" data-section="demo" onClick={() => openSection('demo')}>

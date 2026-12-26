@@ -93,6 +93,13 @@ function inNightWindow(now: Date) {
 
 export type SystemBadgeMode = 'always' | 'auto' | 'hidden';
 
+export interface CommandReceipt {
+  commandId: string;
+  ok: boolean;
+  status: string;
+  at: number;
+}
+
 const LAN_PIN_KEY = 'airdesk.lanPin';
 const LAN_PIN_ERROR = '配对码不正确，请核对电脑托盘菜单';
 const SYSTEM_BADGE_MODE_KEY = 'airdesk.systemBadgeMode';
@@ -145,7 +152,9 @@ export interface UseAirDeskResult {
   isFullscreen: boolean;
   toggleFullscreen: () => Promise<boolean>;
   wakeLockActive: boolean;
-  sendCommand: (cmd: AirDeskCommand) => void;
+  reconnect: () => void;
+  commandFeedback: CommandReceipt | null;
+  sendCommand: (cmd: AirDeskCommand) => string | undefined;
 }
 
 export const DEFAULT_LYRIC_OFFSET_MS = 350;
@@ -272,6 +281,7 @@ export function useAirDesk(): UseAirDeskResult {
     () => Boolean(document.fullscreenElement)
   );
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [commandFeedback, setCommandFeedback] = useState<CommandReceipt | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const initialBuildIdRef = useRef('');
@@ -280,6 +290,23 @@ export function useAirDesk(): UseAirDeskResult {
   const serverPositionRef = useRef(0);
   const trackKeyRef = useRef('');
   const seekSync = useRef<{ key: string; until: number } | null>(null);
+  const commandSeq = useRef(0);
+  const commandTimers = useRef(new Map<string, number>());
+  const reconnectRef = useRef<(() => void) | null>(null);
+
+  const settleCommand = useCallback((receipt: Omit<CommandReceipt, 'at'>) => {
+    const timer = commandTimers.current.get(receipt.commandId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      commandTimers.current.delete(receipt.commandId);
+    }
+    setCommandFeedback({ ...receipt, at: Date.now() });
+  }, []);
+
+  useEffect(() => () => {
+    commandTimers.current.forEach(timer => window.clearTimeout(timer));
+    commandTimers.current.clear();
+  }, []);
 
   const setViewMode = useCallback((mode: ViewMode) => {
     setViewModeState(mode);
@@ -479,14 +506,25 @@ export function useAirDesk(): UseAirDeskResult {
         if (stopped || wsRef.current !== ws) return;
         lastMessageAt = Date.now();
         try {
-          const frame: AirDeskSnapshot | { delta: SnapshotDelta } = JSON.parse(event.data);
-          const delta = 'delta' in frame ? frame.delta : undefined;
-          if ('delta' in frame) {
-            if (!base || !frame.delta?.media || !frame.delta.meta) return ws.close();
-            base = { ...base, ...frame.delta, media: { ...base.media, ...frame.delta.media },
-              meta: { ...base.meta, ...frame.delta.meta } };
+          const frame: AirDeskSnapshot | { delta: SnapshotDelta } | {
+            kind: 'command_receipt'; commandId?: string; ok?: boolean; status?: string;
+          } = JSON.parse(event.data);
+          if ('kind' in frame && frame.kind === 'command_receipt') {
+            if (frame.commandId) settleCommand({
+              commandId: frame.commandId,
+              ok: frame.ok === true,
+              status: frame.status || (frame.ok ? 'applied' : 'failed'),
+            });
+            return;
+          }
+          const snapshotFrame = frame as AirDeskSnapshot | { delta: SnapshotDelta };
+          const delta = 'delta' in snapshotFrame ? snapshotFrame.delta : undefined;
+          if ('delta' in snapshotFrame) {
+            if (!base || !snapshotFrame.delta?.media || !snapshotFrame.delta.meta) return ws.close();
+            base = { ...base, ...snapshotFrame.delta, media: { ...base.media, ...snapshotFrame.delta.media },
+              meta: { ...base.meta, ...snapshotFrame.delta.meta } };
           } else {
-            base = frame;
+            base = snapshotFrame;
           }
           if (document.hidden && receivedFrame) {
             deferred = base;
@@ -528,6 +566,7 @@ export function useAirDesk(): UseAirDeskResult {
       ws?.close();
       connect();
     };
+    reconnectRef.current = reconnectNow;
 
     const recoverConnection = () => {
       const ws = wsRef.current;
@@ -620,8 +659,9 @@ export function useAirDesk(): UseAirDeskResult {
       window.removeEventListener('online', recoverConnection);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       stop();
+      reconnectRef.current = null;
     };
-  }, [lanPin, lanAuthRequired, systemHistory]);
+  }, [lanPin, lanAuthRequired, settleCommand, systemHistory]);
 
   // A request can resolve after the page went into the background. A late
   // release from that visit must not clear the current visit's lock.
@@ -719,18 +759,44 @@ export function useAirDesk(): UseAirDeskResult {
   }, [applyStaticCommand, lanPin]);
 
   const sendCommand = useCallback((cmd: AirDeskCommand) => {
+    const commandId = `cmd-${Date.now().toString(36)}-${(++commandSeq.current).toString(36)}`;
+    const outgoing = { ...cmd, commandId } as AirDeskCommand;
+    const timeout = window.setTimeout(() => {
+      if (!commandTimers.current.has(commandId)) return;
+      commandTimers.current.delete(commandId);
+      setCommandFeedback({ commandId, ok: false, status: 'timeout', at: Date.now() });
+    }, 5000);
+    commandTimers.current.set(commandId, timeout);
+
     if (IS_STATIC_DEMO) {
-      applyStaticCommand(cmd);
-      return;
+      const ok = applyStaticCommand(outgoing);
+      settleCommand({ commandId, ok, status: ok ? 'applied' : 'failed' });
+      return commandId;
     }
-    if (lanAuthRequired) return;
+    if (lanAuthRequired) {
+      window.clearTimeout(timeout);
+      commandTimers.current.delete(commandId);
+      setCommandFeedback({ commandId, ok: false, status: 'lan_auth_required', at: Date.now() });
+      return undefined;
+    }
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(cmd));
-      return;
+      ws.send(JSON.stringify(outgoing));
+      return commandId;
     }
-    void postControl(cmd).catch(() => {});
-  }, [applyStaticCommand, lanAuthRequired, postControl]);
+    void postControl(outgoing).then(async response => {
+      let receipt: { ok?: boolean; status?: string } | null = null;
+      try { receipt = await response.json() as { ok?: boolean; status?: string }; } catch { /* handled below */ }
+      settleCommand({
+        commandId,
+        ok: response.ok && receipt?.ok !== false,
+        status: receipt?.status || (response.ok ? 'applied' : 'failed'),
+      });
+    }).catch(() => settleCommand({ commandId, ok: false, status: 'offline' }));
+    return commandId;
+  }, [applyStaticCommand, lanAuthRequired, postControl, settleCommand]);
+
+  const reconnect = useCallback(() => reconnectRef.current?.(), []);
 
   return {
     minute,
@@ -762,6 +828,8 @@ export function useAirDesk(): UseAirDeskResult {
     isFullscreen,
     toggleFullscreen,
     wakeLockActive,
+    reconnect,
+    commandFeedback,
     sendCommand,
   };
 }

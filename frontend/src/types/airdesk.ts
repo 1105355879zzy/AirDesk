@@ -177,7 +177,7 @@ export interface AirDeskSnapshot {
   daily?: DailySummary | null;
 }
 
-export type AirDeskCommand =
+type AirDeskCommandPayload =
   | { type: 'media_play_pause' }
   | { type: 'media_next' }
   | { type: 'media_prev' }
@@ -197,5 +197,7 @@ export type AirDeskCommand =
   | { type: 'tablet_eco_options'; ecoOptions: TabletEcoOptions }
   | { type: 'pomodoro_completed'; minutes: number; label?: string }
   | { type: 'pomodoro_completed'; sessionId: string; durationMs: number; endedAt: number; label: string };
+
+export type AirDeskCommand = AirDeskCommandPayload & { commandId?: string };
 
 export type ViewMode = 'auto' | 'clock' | 'music' | 'focus';

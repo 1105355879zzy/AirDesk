@@ -193,6 +193,8 @@ export default function App() {
     setLyricRhythm,
     isFullscreen,
     toggleFullscreen,
+    reconnect,
+    commandFeedback,
     sendCommand,
   } = desk;
   const pomodoro = usePomodoro(!IS_STATIC_DEMO && snapshot.meta.demoMode);
@@ -604,6 +606,10 @@ export default function App() {
             connected={connected}
             usbConnected={meta.usbConnected}
             usbSelectionRequired={meta.usbSelectionRequired}
+            deviceModel={meta.deviceModel}
+            serverTimeMs={meta.serverTimeMs}
+            buildId={meta.buildId}
+            onReconnect={reconnect}
             ecoMode={Boolean(meta.tabletEcoMode)}
             ecoApplied={Boolean(meta.tabletEcoApplied)}
             ecoStatus={meta.tabletEcoStatus}
@@ -626,6 +632,7 @@ export default function App() {
             setPrivateTasks={setPrivateTasks}
             setSystemBadgeMode={setSystemBadgeMode}
             onOpenDaily={daily ? openDaily : undefined}
+            commandFeedback={commandFeedback}
             sendCommand={sendCommand}
           >
             {looks.previous && !blocked && (
