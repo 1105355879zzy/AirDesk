@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { ChevronLeft, Crosshair, Eye, EyeOff, X } from 'lucide-react';
 import { useEscape } from '../hooks/useEscape';
 import { useSheetMotion } from '../hooks/useSheet';
@@ -90,7 +90,7 @@ export function LoadTrace({ samples, metric, compact = false }: {
   );
 }
 
-export default function HardwareTrend({ history, initialMetric, system, connected, demo, close, docked = false, leaving = false }: {
+type HardwareTrendProps = {
   history: SystemHistory;
   initialMetric: MetricId;
   system: SystemMetrics;
@@ -99,7 +99,9 @@ export default function HardwareTrend({ history, initialMetric, system, connecte
   close: () => void;
   docked?: boolean;
   leaving?: boolean;
-}) {
+};
+
+function HardwareTrend({ history, initialMetric, system, connected, demo, close, docked = false, leaving = false }: HardwareTrendProps) {
   const samples = useSyncExternalStore(history.subscribe, history.read);
   const [selection, setSelection] = useState(METRICS[initialMetric]);
   const [probe, setProbe] = useState<number | null>(null);
@@ -291,3 +293,14 @@ export default function HardwareTrend({ history, initialMetric, system, connecte
     </div>
   );
 }
+
+// The parent receives a compact system snapshot on every WebSocket heartbeat.
+// Once the history store has a sample, this sheet already has its own precise
+// subscription and can skip those unrelated parent renders.
+export default memo(HardwareTrend, (previous, next) => {
+  if (previous.history !== next.history || previous.initialMetric !== next.initialMetric ||
+      previous.connected !== next.connected || previous.demo !== next.demo ||
+      previous.close !== next.close || previous.docked !== next.docked ||
+      previous.leaving !== next.leaving) return false;
+  return previous.system === next.system || next.history.read().length > 0;
+});

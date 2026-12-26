@@ -86,17 +86,24 @@
 .ad-hardware-tabs { display: flex; gap: 3px; }
 .ad-hardware-tabs button {
   display: grid; flex: 1; gap: 4px; min-width: 0; padding: 11px 2% 6px; font-size: 12px;
-  border-radius: 13px; color: #adbdcd;
+  border-radius: 13px; color: #adbdcd; touch-action: manipulation;
+  transition: color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 .ad-hardware-tabs svg { width: 100%; height: 21px; color: #8a9ba6; overflow: visible; }
 .ad-hardware-tabs button span + span { font: 13px var(--font-mono); color: #f7f8fb; }
 .ad-hardware-tabs button[aria-pressed="true"] {
   color: var(--signal);
   background: linear-gradient(0deg var(--desk-space,), color-mix(in srgb, var(--signal) 13%, transparent), transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--signal) 42%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--signal) 12%, transparent);
 }
 .ad-hardware-tabs button[data-comparing=true] :is(span:first-child,svg) { color: var(--other); }
 .ad-hardware-tabs button[aria-pressed=true] svg { color: var(--signal); }
 .ad-hardware-tabs button[aria-pressed="true"] span + span { color: var(--signal); }
+@media (hover: hover) {
+  .ad-hardware-tabs button:enabled:hover {
+    background: color-mix(in srgb, var(--signal) 8%, transparent);
+  }
+}
 @media (hover: hover) {
   .ad-hardware button:enabled:hover { background-color: #ffffff0e; }
 }

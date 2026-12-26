@@ -388,7 +388,10 @@ main[data-ambience=album] :is(.ad-dock, .ad-hardware) {
 .ad-monitor-links { display: flex; align-items: center; font-variant-numeric: tabular-nums; }
 .ad-monitor-heading, .ad-monitor-links .ad-load-trace { display: none; }
 .ad-monitor-links .ad-monitor-label { color: inherit; }
-.ad-monitor-links .ad-control-link { gap: 5px; color: #b0bfcc; }
+.ad-monitor-links .ad-control-link {
+  gap: 5px; color: #b0bfcc; touch-action: manipulation;
+  transition: color 140ms ease, background-color 140ms ease;
+}
 .ad-monitor-links .ad-monitor-entry { flex: 1; color: #e4e7ee; }
 .ad-monitor-entry > svg:first-child { margin-right: 4px; }
 .ad-monitor-links span { color: #a4b8c8; }
