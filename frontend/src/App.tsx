@@ -497,7 +497,7 @@ export default function App() {
       }}
     >
       <div className="contents" inert={modal}>
-        {verse && connected && hydrated && !lanAuthRequired && media.isAvailable && media.lyrics.length > 0 &&
+        {verse && connected && hydrated && showMusic && !lanAuthRequired && media.isAvailable && media.lyrics.length > 0 &&
           <VerseFonts media={media} offset={lyricOffsetMs} />}
         <FluidAmbient now={desk.minute} paused={showFocus || showClock || covered}
           coverDataUrl={music.coverDataUrl} coverKey={`${music.title}|${music.artist}`}

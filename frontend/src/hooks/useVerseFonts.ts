@@ -14,31 +14,29 @@ export const VerseFonts = memo(function VerseFonts({ media, offset }: { media: M
   const text = media.lyrics.slice(index, index + 4).map(line => line.text).join('').slice(0, 224);
   useEffect(() => {
     if (!text || !document.fonts || !window.requestIdleCallback) return;
-    const chars = new Set(text);
-    let stopped = false, idle = 0, loading = false;
-    // Decode one local range at a time. A continuously animated WebView
-    // can go several verses without granting an unbounded idle request.
+    let stopped = false, idle = 0;
+    // Load the local subsets in one browser task. The earlier per-character
+    // loop could cause many small font-set updates while an animated page was
+    // visible, which is especially noticeable in WebView.
+    function load() {
+      if (stopped || document.hidden) return;
+      void (async () => {
+        try {
+          if (!document.fonts.check(ink, text)) await document.fonts.load(ink, text);
+          if (!stopped && !document.hidden && !document.fonts.check(verse, text)) {
+            await document.fonts.load(verse, text);
+          }
+        } catch {
+          // CSS keeps the normal fallback if a local subset cannot decode.
+        }
+      })();
+    }
     function next() {
-      if (stopped || document.hidden || loading || idle) return;
+      if (stopped || document.hidden || idle) return;
       idle = window.requestIdleCallback(() => {
         idle = 0;
-        if (stopped || document.hidden) return;
-        for (const char of chars) {
-          chars.delete(char);
-          if (document.fonts.check(ink, char)) continue;
-          loading = true;
-          void document.fonts.load(ink, char).then(loaded, loaded);
-          return;
-        }
-        document.removeEventListener('visibilitychange', next);
-        if (!document.fonts.check(verse, text)) {
-          void document.fonts.load(verse, text).catch(() => { /* CSS retains the normal fallback. */ });
-        }
+        load();
       }, { timeout: 450 });
-    }
-    function loaded() {
-      loading = false;
-      next();
     }
     // Let the clock paint and a rapid series of track changes settle first.
     document.addEventListener('visibilitychange', next);
