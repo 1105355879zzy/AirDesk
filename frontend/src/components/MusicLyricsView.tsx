@@ -1040,7 +1040,7 @@ const SyncedLyrics = memo(function SyncedLyrics({
   // Short lines need to settle before the next cue. Give a long line
   // more room to travel, without classifying the final line as a short one.
   const gapMs = (lines[idx + 1]?.timeMs ?? Infinity) - lines[idx].timeMs;
-  const travel = Math.round(Math.min(680, Math.max(110, gapMs * .46)));
+  const travel = Math.round(Math.min(560, Math.max(110, gapMs * .44)));
   const wave = (dist: number, opacityMs: number) => {
     const delay = Math.round(Math.min(dist, 4) * travel * .04);
     return `transform ${travel}ms ${LYRIC_EASE} ${delay}ms, opacity ${opacityMs}ms ${LYRIC_EASE} ${delay}ms`;
@@ -1056,7 +1056,11 @@ const SyncedLyrics = memo(function SyncedLyrics({
           const justDone = active >= 0 && i === active - 1;
           // Slightly lift the incoming line before the next cue.
           const prelit = i === active + 1 && prelight;
-          const baseOpacity = isActive ? 1 : i === active + 1 ? .55 : justDone ? .42 : Math.max(.16, .36 - (dist - 1) * .065);
+          // Keep the lyric column readable as one continuous stack. The
+          // previous values made the neighbouring lines disappear too
+          // abruptly on a bright tablet panel, which made the active line
+          // feel pasted on top of the rest of the page.
+          const baseOpacity = isActive ? 1 : i === active + 1 ? .66 : justDone ? .53 : Math.max(.23, .44 - (dist - 1) * .055);
           const opacity = prelit ? baseOpacity + .09 : baseOpacity;
           const releaseMs = Math.min(travel * 1.2, justDone ? INK_DRY_MS : prelit ? PRELIGHT_MS : 560);
           const text = line.text || '♪';

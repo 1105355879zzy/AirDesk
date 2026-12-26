@@ -521,7 +521,10 @@ main:not([data-trying]) > [inert] > .ad-view-layer [data-page-copy],
   transition-duration: 560ms;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
-.ad-music-shell[data-rhythm=true] .ad-lyric-text:not(.ad-lyric-active) { transform: scale(.91); }
+.ad-music-shell[data-rhythm=true] .ad-lyric-text:not(.ad-lyric-active) { transform: scale(.965); }
+.ad-music-shell[data-rhythm=true] .ad-lyric-text.ad-lyric-active {
+  text-shadow: 0 0 18px color-mix(in srgb, var(--album-accent) 18%, transparent);
+}
 .ad-lyric-translation {
   font-size: var(--ad-translation);
   line-height: 1.42;
@@ -612,6 +615,19 @@ main:not([data-trying]) > [inert] > .ad-view-layer [data-page-copy],
   .ad-lyric-text,
   .ad-lyric-translation {
     transition: none !important;
+  }
+}
+
+/* Classic keeps the transport in the same visual system as the scrubber.
+   The separator is deliberately quiet so it reads as a baseline, not a card. */
+.ad-music-shell[data-sheet=true]:not([data-stage=true]):not([data-vinyl=true]) .ad-music-controls {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--album-paper) 14%, transparent);
+}
+
+@media (orientation: portrait) {
+  .ad-music-shell[data-sheet=true]:not([data-stage=true]):not([data-vinyl=true]) .ad-music-controls {
+    padding-top: 6px;
   }
 }
 
