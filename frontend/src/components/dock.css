@@ -14,6 +14,8 @@
 .ad-dock-rest {
   bottom: max(12px, env(safe-area-inset-bottom));
   width: max-content;
+  gap: 2px;
+  padding: 2px;
   color: #e2e9ef;
   border-radius: 22px;
   isolation: isolate;
@@ -55,6 +57,19 @@
   letter-spacing: .05em;
   border-radius: 20px;
 }
+#dock-trigger {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--scene-light) 11%, transparent), transparent 78%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--scene-light) 15%, transparent);
+}
+#dock-trigger > span:nth-child(2) { color: #f0f4f7; }
+.ad-dock-rest .ad-system {
+  margin-left: 2px;
+  padding-left: 2px;
+}
+.ad-dock-rest .ad-system-toggle { color: color-mix(in srgb, var(--scene-light) 74%, #dce6ef); }
+.ad-dock-rest .ad-pocket-meter,
+.ad-dock-rest .ad-reading,
+.ad-dock-rest .ad-temperature { color: color-mix(in srgb, #dce6ef 86%, var(--scene-light)); }
 #dock-trigger:focus-visible { outline-offset: -3px; }
 #dock-trigger > svg { color: var(--scene-light); }
 .ad-dock-demo { font-size: 11px; color: #e5c68f; letter-spacing: .02em; }
