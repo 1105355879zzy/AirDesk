@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Thermometer, Unplug } from 'lucide-react';
 import { useStoredBoolean } from '../hooks/useAirDesk';
 import { hasRecentTrace, loadSignals, type MetricId, type OpenHistory, type SystemHistory } from '../hooks/systemHistory';
 import type { SystemMetrics } from '../types/airdesk';
-import { LoadTrace } from './HardwareTrend';
+import { LoadTrace } from './HardwareTrace';
 
 interface SystemBadgeProps {
   system: SystemMetrics;

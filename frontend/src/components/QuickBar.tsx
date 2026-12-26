@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent } from 'react';
 import {
   Activity, BellOff, BluetoothOff, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Eclipse, LayoutGrid,
@@ -15,7 +15,7 @@ import { sceneDef } from './focus/scenes';
 import type { AirDeskCommand, ConnectionMeta, DemoPreset, MediaState, SystemMetrics, TabletBattery, TabletEcoOptions, ViewMode } from '../types/airdesk';
 import type { CommandReceipt, SystemBadgeMode } from '../hooks/useAirDesk';
 import type { MetricId, SystemHistory } from '../hooks/systemHistory';
-import HardwareTrend, { LoadTrace } from './HardwareTrend';
+import { LoadTrace } from './HardwareTrace';
 import BatteryReadout from './BatteryReadout';
 import { CoverStamp } from './SongLink';
 import TimerPanel from './focus/TimerPanel';
@@ -25,6 +25,7 @@ type OrientationMode = 'auto' | 'landscape' | 'portrait';
 type Panel = 'controls' | 'timer' | 'eco' | 'demo' | 'hardware' | 'connection';
 const PANEL_LABELS = { controls: '控制中心', timer: '专注计时', eco: '副屏省电模式', demo: '演示预设', connection: '连接与诊断' };
 const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === '1';
+const HardwareTrend = lazy(() => import('./HardwareTrend'));
 
 interface AirDeskNativeBridge {
   isNativeApp?: () => boolean;
@@ -683,8 +684,10 @@ export default memo(function QuickBar({
         >
           <div ref={paper} className="ad-dock-paper" aria-hidden hidden />
           {rendered === 'hardware' ? (
-            <HardwareTrend history={history} initialMetric={metric} system={system} connected={connected}
-              demo={demoMode} close={back} docked leaving={leaving} />
+            <Suspense fallback={<div className="ad-hardware ad-dock-panel ad-hardware-loading" role="status">正在打开硬件趋势…</div>}>
+              <HardwareTrend history={history} initialMetric={metric} system={system} connected={connected}
+                demo={demoMode} close={back} docked leaving={leaving} />
+            </Suspense>
           ) : rendered === 'connection' ? (
             <div key={rendered} role={leaving ? undefined : 'dialog'} inert={leaving}
               aria-label={PANEL_LABELS[rendered]} tabIndex={-1}

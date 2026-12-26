@@ -12,6 +12,7 @@
   max-height: calc(100dvh - 24px); overflow: auto; overscroll-behavior: contain;
   border-radius: 24px; font-variant-numeric: tabular-nums; user-select: none;
 }
+.ad-hardware-loading { min-height: 180px; display: grid; place-items: center; color: #b5c4d5; }
 .ad-hardware[data-metric=GPU] { --signal: var(--sand); --other: var(--ice); }
 .ad-hardware[data-metric="温度"] { --signal: #f1aa8c; }
 .ad-hardware[data-metric="显存"] { --signal: #c8c0e1; }

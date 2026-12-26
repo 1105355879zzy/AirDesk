@@ -17,7 +17,6 @@ import { readFocusPreview } from './components/focus/preview';
 import MusicLyricsView from './components/MusicLyricsView';
 import { useCoverJourney } from './components/useCoverJourney';
 import SystemBadge from './components/SystemBadge';
-import HardwareTrend from './components/HardwareTrend';
 import QuickBar from './components/QuickBar';
 import type { MediaState, ViewMode } from './types/airdesk';
 
@@ -26,6 +25,7 @@ const CalendarView = lazy(() => import('./components/CalendarView'));
 const DailyFootprintCard = lazy(() => import('./components/DailyFootprintCard'));
 const AlbumSleeve = lazy(() => import('./components/AlbumSleeve'));
 const AppearanceGallery = lazy(() => import('./components/AppearanceGallery'));
+const HardwareTrend = lazy(() => import('./components/HardwareTrend'));
 const CAPTURE = IS_STATIC_DEMO && new URLSearchParams(location.search).get('capture') === '1';
 const LINGER_PLAYING_MS = 20000;
 const LINGER_EMPTY_MS = 10000;
@@ -717,9 +717,11 @@ export default function App() {
         </Suspense>
       )}
       {metricSheet && !pureFocus && !lanAuthRequired && (
-        <HardwareTrend leaving={leavingMetric}
-          history={desk.systemHistory} initialMetric={metricSheet} system={system} connected={connected}
-          demo={Boolean(meta.demoMode)} close={closeHardware} />
+        <Suspense fallback={<div className="ad-hardware-backdrop ad-sheet"><div className="ad-hardware ad-hardware-loading" role="status">正在打开硬件趋势…</div></div>}>
+          <HardwareTrend leaving={leavingMetric}
+            history={desk.systemHistory} initialMetric={metricSheet} system={system} connected={connected}
+            demo={Boolean(meta.demoMode)} close={closeHardware} />
+        </Suspense>
       )}
       {lanAuthRequired && <LanPinOverlay submitLanPin={submitLanPin} error={lanAuthError} />}
 
